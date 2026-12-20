@@ -1,0 +1,8 @@
+label,size,distribution,bins,threads,effective,tag,ms
+laptop,1000,uniform,4,auto,1,sequential,0.003217
+laptop,10000,uniform,4,auto,1,sequential,0.030416
+laptop,100000,uniform,4,auto,1,sequential,0.304169
+laptop,200000,uniform,4,auto,4,parallel,0.469096
+laptop,500000,uniform,4,auto,4,parallel,0.774974
+laptop,1000000,uniform,4,auto,4,parallel,1.38546
+laptop,10000000,uniform,4,auto,4,parallel,10.0372

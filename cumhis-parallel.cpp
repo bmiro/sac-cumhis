@@ -17,12 +17,13 @@
 //
 //     ./cumhis-parallel [--file input.csv] [--bins 4] [--threads N]
 //
-// --threads N caps the workers (oneapi::tbb::global_control); --threads 0 (the
-// default) is auto: min(bins, cores), the hypothesis under test that
-// more workers than bins do not pay. --threads 1 runs the plain
-// sequential path, the same algorithm as cumhis-simple, as the
-// in-binary baseline. The stderr line says what ran and how many
-// workers were allowed: "4 threads (auto)" marks the auto choice.
+// --threads N caps the workers (oneapi::tbb::global_control); --threads
+// 0 (the default) is auto: the runtime rule below decides sequential
+// versus parallel by input size and, when parallel, uses
+// min(bins, cores) workers. --threads 1 forces the plain sequential
+// path, the same algorithm as cumhis-simple, as the in-binary
+// baseline. The stderr line says what ran and how many workers were
+// allowed: "4 threads (auto)" marks the auto choice.
 
 #include <algorithm>
 #include <cctype>
@@ -84,8 +85,14 @@ static Numbers parse_numbers(const std::string &text)
 struct Options {
     std::string file; // empty means stdin
     long long bins = 4;
-    long long threads = 0; // 0 = all cores, 1 = sequential path
+    long long threads = 0; // 0 = auto (runtime rule), 1 = sequential path
 };
+
+// Parallel pays from this many numbers on: the measured crossover
+// between the sequential and the parallel path on both test machines
+// (~1.5e5 laptop, ~4e5 EPYC, four workers each; see the comment at the
+// decision site below).
+constexpr long long PARALLEL_FROM = 200000;
 
 static Options parse_options(int argc, char **argv)
 {
@@ -157,7 +164,8 @@ int main(int argc, char **argv)
         const size_t n = numbers.size();
         const long long bins = options.bins;
 
-        const bool sequential = options.threads == 1;
+        const bool sequential = options.threads == 1 ||
+            (options.threads == 0 && n < PARALLEL_FROM);
 
         // The thread limit: an explicit --threads N wins; the default
         // (0) is auto, min(bins, cores) — the hypothesis under test.

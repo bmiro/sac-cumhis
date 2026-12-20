@@ -1,0 +1,9 @@
+label,size,distribution,bins,threads,effective,tag,ms
+epyc,100000000,uniform,4,1,1,sequential,498.795
+epyc,100000000,uniform,4,16,16,parallel,33.422
+epyc,100000000,uniform,4,64,64,parallel,25.4509
+epyc,100000000,uniform,4,192,192,parallel,29.4013
+epyc,100000000,uniform,192,1,1,sequential,460.915
+epyc,100000000,uniform,192,16,16,parallel,31.2839
+epyc,100000000,uniform,192,64,64,parallel,24.8162
+epyc,100000000,uniform,192,192,192,parallel,24.4637
