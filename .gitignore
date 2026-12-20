@@ -1,0 +1,9 @@
+# Build artifacts: cumhis-build regenerates them for the machine it runs
+# on (the binaries are libc-specific and libtbb.so.12 is the bundled
+# runtime of that same build), so they are never committed.
+cumhis-simple
+cumhis-parallel
+libtbb.so.12
+
+# Editor leftovers
+*.swp

@@ -4,8 +4,17 @@
 
 ## Abstract
 
-Some play with oneTBB: compute the cumulative histogram of a vector of
-integers. The sequential reference (`cumhis-simple`) and the input
+Some play with parallel commputing and intel oneTBB.
+
+When doing cummulative histograms sweetspot performace
+comes when number distribtuion is uniform and number of bins
+matches the number of threads (cores) no mater if the
+device has 8 or 192 cores
+
+
+
+compute the cumulative histogram of a vector of
+integers. The sequential reference (`cumhis-simple`) and the input 
 generator (`cumhis-gen`) came first; `cumhis-parallel` is the oneTBB
 version, checked against the reference for correctness and measured
 against it for performance.
@@ -55,9 +64,32 @@ docker is needed on the host:
 
     ./cumhis-build
 
-The binaries are left in the repository and run natively. cumhis-simple
-has no dependencies; cumhis-parallel needs libtbb12 on the host
-(`apt install libtbb12` on Debian) or can be run inside the same image.
+The binaries are left in the repository and run natively, carrying
+their own oneTBB runtime: the build copies libtbb.so.12 next to them
+and links cumhis-parallel with rpath $ORIGIN, so no host TBB and no
+module are needed at run time.
+
+Two more build ways for the other machines:
+
+    ./cumhis-build --apptainer   # hosts without docker (same image)
+
+    module load intel/2024.0.0 tbb/2022.0   # HPC clusters: Intel's compiler
+    ./cumhis-build --intel                  # against the cluster's own libc
+
+The cluster way exists because of the glibc rule: build with a libc no
+newer than the oldest machine that must run the binary. The container
+image's toolchain targets glibc 2.39 while OpenHPC clusters ship an
+older libc (our binary asked for GLIBC_2.38 symbols the cluster does
+not have), so there the build runs on the cluster itself: --intel uses
+the module's icpx and bundles a libtbb.so.12 with matching headers.
+Both are located by searching the module roots and their ancestors
+(the oneAPI versioned trees, newest first, preferring a tree that has
+both and ignoring the pstl_offload shims), so any module layout works
+— even a runtime-only tbb module next to a full oneAPI install. The
+container-built runtime (this laptop, any docker host) and the
+cluster-built one share the libtbb.so.12 ABI but are not the same
+build — keep that in mind when comparing absolute times across
+machines.
 
 
 ## Usage
@@ -114,11 +146,14 @@ Correctness is a diff of both outputs over the same inputs:
 
     ./cumhis-parallel --file ten-million.csv --bins 4
     # 2499507,5000594,7500484,10000000
-    # cumhis-parallel: 10000000 numbers, 4 bins, parallel, 8 threads, 9.83664 ms
+    # cumhis-parallel: 10000000 numbers, 4 bins, parallel, 4 threads (auto), 10.2 ms
 
-`--threads` caps the workers (0, the default, uses all cores);
-`--threads 1` runs the sequential path, the same algorithm as
-cumhis-simple, as an in-binary baseline.
+`--threads N` caps the workers; `--threads 0` (the default) is auto:
+min(bins, cores) workers, the hypothesis under test that more workers
+than bins do not pay — the timing line marks the auto choice, and the
+sweep below measures it against every explicit limit. `--threads 1`
+runs the sequential path, the same algorithm as cumhis-simple, as an
+in-binary baseline.
 
 Scaling of the parallel counting, 10M numbers, 4 bins, times in ms
 (sequential reference: 34.0 uniform, 33.4 skewed):
@@ -134,6 +169,117 @@ skewed distribution costs the same as the uniform one (the answer to
 "how does the distribution of the input data affect performance") and
 parallelism pays up to the memory bandwidth, ~3.5x over the sequential
 reference.
+
+
+## Experiments
+
+Two experiments answer the assignment questions. Every documented
+command fits in ~10-15 minutes, and both machines share the same bins
+list, 4,8,16,64,192,1024, so their charts line up. `cumhis-sweep` runs
+the matrix and prints a CSV ready for plotting:
+
+    label,size,distribution,bins,threads,effective,tag,ms
+
+- `threads`: what was requested (a number, or `auto`)
+- `effective`: the thread limit the binary reports on stderr — the
+  auto choice, min(bins, cores), shows here
+- `tag`: `sequential` or `parallel`; `ms`: the minimum computation
+  time of `--repeats` runs (default 3)
+
+Run the sweeps on an idle machine: the minimum of a few repeats absorbs
+short noise, not a sustained background load. Each (size, distribution)
+input is generated once with a fixed seed and reused by the whole
+matrix; the skewed-90 input is generated with the largest bins of the
+sweep so its 90% lands in the first bin of every bins value the program
+runs with.
+
+### Experiment 1 - the distribution, on the laptop
+
+Uniform vs skewed-90 at the same size, bins and thread limits:
+
+    ./cumhis-sweep --label laptop --sizes 10000000 \
+        --bins 4,8,16,64,192,1024 --threads 1,2,4,8,auto \
+        > laptop-distribution.csv          # ~6 min
+
+Measured on this laptop, 10M numbers, 4 bins, times in ms (the bins=4
+slice of the matrix; the same holds for every bins value of the sweep —
+sequential, both inputs, lands in 34-36 ms from 4 to 1024 bins):
+
+| thread limit    | uniform | skewed-90 |
+|-----------------|---------|-----------|
+| 1 (sequential)  | 33.4    | 33.4      |
+| 2               | 17.9    | 17.5      |
+| 4               | 10.2    | 10.3      |
+| 8               | 9.5     | 9.8       |
+
+Conclusion: **the distribution does not affect performance.** At every
+thread limit and every bins value the skewed input costs the same as
+the uniform one, within a few percent. Every thread counts into its
+own bins array, so there is no shared counter to contend on: the
+skewed-90 question is answered by construction, not by luck.
+
+(This table comes from idle-machine runs. The laptop is a shared
+machine: sweeps taken while the browser was busy inflated every number
+by 30% or more, uniformly, which is exactly why the idle note is
+there. The relative conclusion is robust either way.)
+
+### Experiment 2 - laptop vs server, uniform
+
+Uniform is the case that shows the parallel gain: experiment 1 already
+proved the distribution does not matter. Same bins on both machines;
+the laptop with its 8 threads, the server up to its 192.
+
+    # laptop (~3 min)
+    ./cumhis-sweep --label laptop --sizes 10000000 --distributions uniform \
+        --bins 4,8,16,64,192,1024 --threads 1,2,4,8,auto \
+        > laptop-uniform.csv
+
+    # server: 2x AMD EPYC 9655, 192 cores / 384 logical threads, 768GB RAM.
+    # Build on the cluster with the Intel compiler (the container
+    # toolchain targets a newer glibc than the cluster has):
+    module load intel/2024.0.0 tbb/2022.0
+    ./cumhis-build --intel
+
+    python3 cumhis-sweep --label epyc --sizes 10000000 --distributions uniform \
+        --bins 4,8,16,64,192,1024 --threads 1,2,4,8,16,32,64,96,192,auto \
+        > epyc-10M.csv                                        # ~6 min
+
+    python3 cumhis-sweep --label epyc --sizes 100000000 --distributions uniform \
+        --bins 4,64,192 --threads 1,4,16,64,192 --repeats 1 \
+        > epyc-100M.csv                                       # ~5 min
+
+    python3 cumhis-sweep --label epyc --sizes 1000000000 --distributions uniform \
+        --bins 4,192 --threads 1,32,192 --repeats 1 \
+        > epyc-1G.csv                                         # ~15 min
+
+    python3 cumhis-sweep --label epyc --bins 192 --threads 192,auto \
+        --sizes 10000000 --distributions uniform \
+        > epyc-perfect.csv            # the perfect match: bins == threads == 192
+
+Notes for the server run:
+
+- The 1G input is an 8GB file and parsing peaks around 3x the file
+  size in RAM (~25GB); with 768GB that is comfortable, on the 16GB
+  laptop stick to 10M.
+- The server is 2 sockets (NUMA): the workers spread across both and
+  the crossovers shift accordingly. 192 is the physical core count,
+  384 the SMT logical count; auto would reach 384 only with bins >= 384,
+  which is why the perfect match is run explicitly at 192.
+
+What to plot from the CSVs:
+
+- x = threads, one series per bins: the sweet spot per bins, laptop
+  next to server.
+- x = bins at a fixed thread limit: how the granularity behaves.
+- the `auto` rows (effective = min(bins, cores)) against the best
+  explicit cell of the same bins: the verdict on the auto hypothesis.
+
+What to look for: whether the sweet spot sits at min(bins, cores) as
+the auto rule assumes or keeps climbing with the thread limit until
+each machine's memory bandwidth saturates (on the laptop it already
+does, ~9.5ms for 10M numbers); and how much of the gain survives from
+10M to 1G, where the parse and the memory footprint grow but the
+compute stays bandwidth-bound.
 
 
 ## Design decisions
@@ -162,6 +308,12 @@ Documented within the code. The short version:
   own copy, the copies are combined once at the end and then the
   cumulative runs. No shared counter means no contention and no false
   sharing, so a skewed input costs the same as a uniform one.
+- The default thread limit is auto: min(bins, cores) workers, the
+  hypothesis under test that more workers than bins do not pay. The
+  timing line marks the choice (`4 threads (auto)`) and --threads N
+  stays the manual ground truth; cumhis-sweep records both (requested
+  and effective) so the charts can confirm or refute the rule on any
+  machine.
 - `--threads 1` runs the sequential algorithm inside cumhis-parallel,
   so the crossover where parallel starts to pay can be measured on the
   same binary. Letting the program pick one of the two at runtime is
@@ -184,3 +336,4 @@ AI never commits on this repo, just produces or modifices code. I check the code
 - GLM-5.3-Flash (opencode): Interaction 1: the sequential reference cumhis-simple.cpp, the generator cumhis-gen, the docker build cumhis-build and the README usage
 - GLM-5.3-Flash (opencode): Interaction 2: the oneTBB parallel version cumhis-parallel.cpp (reduce, for with thread-local bins, scan), the build update and the scaling table
 - GLM-5.3-Flash (opencode): Interaction 3: drop the --atomics variant and re-measure the scaling table without it
+- GLM-5.3-Flash (opencode): Interaction 4: threads auto (min(bins, cores) as the hypothesis under test), streaming cumhis-gen, cumhis-build --apptainer, the cumhis-sweep matrix runner and the two-experiment protocol

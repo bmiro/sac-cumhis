@@ -3,14 +3,17 @@
 # cumhis-gen: generate a comma separated sequence of random integers for
 # the cumhis assignment.
 #
-# The numbers are printed on stdout, one line, exactly the format
-# cumhis-simple reads. Standard library only.
+# The numbers are printed on stdout, one line, exactly the format the
+# cumhis programs read. Standard library only. The sequence is streamed
+# in chunks of one million values, so the memory stays around 50MB no
+# matter the amount: generating one billion numbers is practical and a
+# 16GB laptop is safe.
 #
 # Examples:
 #
 #     ./cumhis-gen | ./cumhis-simple
 #     ./cumhis-gen --amount 100000 --max 1000 | ./cumhis-simple --bins 8
-#     ./cumhis-gen --distribution skewed-90 --bins 4 | ./cumhis-simple
+#     ./cumhis-gen --distribution skewed-90 --bins 4 | ./cumhis-parallel
 #     ./cumhis-gen --distribution skewed-90 --bins 4 --target-bin 2 --seed 42
 
 import argparse
@@ -18,17 +21,56 @@ import collections
 import random
 import sys
 
+CHUNK = 1000000
+
 
 def bin_range(bin_index, low, span, bins):
     """ Integers owned by bin_index: every value v of the range that
     satisfies (v - low) * bins // span == bin_index, the same arithmetic
-    cumhis-simple uses to place the values.
+    the cumhis programs use to place the values.
     """
 
     start = low + (bin_index * span + bins - 1) // bins
     end = low + ((bin_index + 1) * span + bins - 1) // bins - 1
 
     return start, end
+
+
+def stream(amount, low, high, span, rng, distribution, bins, target_bin):
+    """ Yield the values one by one: min and max first (pinned, so the
+    data range is exactly the requested one whatever the amount) and
+    then the requested distribution, sampled in chunks of CHUNK values
+    to keep the memory flat.
+    """
+
+    if amount >= 2:
+        yield low
+        yield high
+        amount -= 2
+
+    if distribution == 'uniform':
+        for done in range(0, amount, CHUNK):
+            take = min(CHUNK, amount - done)
+            yield from rng.choices(range(low, high + 1), k=take)
+        return
+
+    # skewed-90: every value chooses its bin first, the target bin with
+    # 90% probability, uniformly among the other bins otherwise; then
+    # the value itself is uniform among the integers owned by that bin,
+    # so the marginal distribution is exactly the one of the assignment.
+    weights = [0.9 if k == target_bin else 0.1 / (bins - 1)
+               for k in range(bins)]
+    ranges = [bin_range(k, low, span, bins) for k in range(bins)]
+    for done in range(0, amount, CHUNK):
+        take = min(CHUNK, amount - done)
+        chosen = rng.choices(range(bins), weights=weights, k=take)
+        per_bin = collections.Counter(chosen)
+        chunk = []
+        for k, count in per_bin.items():
+            start, end = ranges[k]
+            chunk.extend(rng.choices(range(start, end + 1), k=count))
+        rng.shuffle(chunk)
+        yield from chunk
 
 
 def main():
@@ -61,44 +103,37 @@ def main():
     if args.amount < 1:
         parser.error("--amount must be at least 1")
 
-    rng = random.Random(args.seed)
-    low, high = args.min, args.max
-    span = high - low + 1
-
-    # Two values are pinned to min and max so the data range is exactly
-    # the requested one: cumhis-simple derives the bins from the data
-    # min and max, and this way the generator bins and the program bins
-    # stay the same even with small amounts.
-    values = [low, high] if args.amount >= 2 else []
-    remaining = args.amount - len(values)
-
-    if args.distribution == 'uniform':
-        values.extend(rng.choices(range(low, high + 1), k=remaining))
-    else:
+    if args.distribution == 'skewed-90':
         if args.bins is None:
             parser.error("--bins is required with --distribution skewed-90")
-        if args.bins > span:
-            parser.error("--bins cannot exceed the %d values of the "
-                         "min..max range" % span)
+        if args.bins > args.max - args.min + 1:
+            parser.error("--bins cannot exceed the values of the "
+                         "min..max range")
         if not 0 <= args.target_bin < args.bins:
             parser.error("--target-bin must be between 0 and bins - 1")
 
-        # Every value chooses its bin first: the target bin with 90%
-        # probability, uniformly among the other bins otherwise. Then
-        # the value itself is uniform among the integers owned by that
-        # bin, so the marginal distribution is exactly the one of the
-        # assignment.
-        weights = [0.9 if k == args.target_bin else 0.1 / (args.bins - 1)
-                   for k in range(args.bins)]
-        chosen = rng.choices(range(args.bins), weights=weights, k=remaining)
-        per_bin = collections.Counter(chosen)
-        for k in range(args.bins):
-            start, end = bin_range(k, low, span, args.bins)
-            values.extend(rng.choices(range(start, end + 1), k=per_bin[k]))
+    rng = random.Random(args.seed)
+    low, high = args.min, args.max
 
-    rng.shuffle(values)
-
-    sys.stdout.write(','.join(map(str, values)) + '\n')
+    # One line of comma separated integers, written chunk by chunk so
+    # the string of the whole sequence is never held in memory.
+    write = sys.stdout.write
+    first = True
+    chunk = []
+    for value in stream(args.amount, low, high, high - low + 1, rng,
+                        args.distribution, args.bins, args.target_bin):
+        chunk.append(str(value))
+        if len(chunk) >= CHUNK:
+            if not first:
+                write(',')
+            write(','.join(chunk))
+            first = False
+            chunk = []
+    if chunk:
+        if not first:
+            write(',')
+        write(','.join(chunk))
+    write('\n')
 
     return 0
 

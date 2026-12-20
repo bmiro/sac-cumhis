@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+
+# cumhis-sweep: run the cumhis measurement matrix and print a CSV ready
+# for plotting.
+#
+# For every combination of size, distribution, bins and thread limit it
+# runs cumhis-parallel --repeats times and reports the fastest run: the
+# minimum is the standard for microbenchmarks, it absorbs the scheduler
+# noise. The input of each (size, distribution) is generated once with a
+# fixed seed and reused by the whole matrix; the skewed-90 input is
+# generated with the largest bins of the sweep so the 90% concentrates
+# on the first bin and survives every bins value the program is run
+# with.
+#
+# The CSV columns are:
+#
+#     label,size,distribution,bins,threads,effective,tag,ms
+#
+# label is the machine (--label, the hostname by default, so the CSVs of
+# the laptop and the server merge), threads is what was requested (a
+# number or "auto"), effective is the thread limit the binary reports on
+# stderr (the auto choice, min(bins, cores), shows there), tag is
+# sequential or parallel, and ms is the minimum computation time seen.
+#
+# Examples:
+#
+#     ./cumhis-sweep --label laptop > laptop.csv
+#     ./cumhis-sweep --sizes 100000000 --bins 4,64,192 \
+#         --threads 1,4,16,64,192 --repeats 1 > big.csv
+
+import argparse
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+LINE = re.compile(
+    r"cumhis-parallel: (\d+) numbers, (\d+) bins, "
+    r"(sequential|parallel)(?:, (\d+) threads( \(auto\))?)?, "
+    r"([\d.]+) ms")
+
+
+def default_threads():
+    """ Powers of two up to the cores, the cores, and auto. """
+    cores = os.cpu_count() or 1
+    threads = [2 ** power for power in range(0, 10) if 2 ** power < cores]
+    threads.append(cores)
+    threads.append("auto")
+    return ",".join(str(t) for t in threads)
+
+
+def integers(text, what):
+    try:
+        values = [int(x) for x in text.split(",") if x.strip()]
+    except ValueError:
+        values = []
+    if not values or any(v < 1 for v in values):
+        raise SystemExit(f"cumhis-sweep: {what} must be comma separated "
+                         "integers of at least 1: " + text)
+    return values
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="cumhis-sweep",
+        description="Run the cumhis measurement matrix and print a CSV.")
+    parser.add_argument("--sizes", default="10000000",
+                        help="comma separated input sizes (default: 10000000)")
+    parser.add_argument("--bins", default="4,8,16,64,192,1024",
+                        help="comma separated bins "
+                             "(default: 4,8,16,64,192,1024)")
+    parser.add_argument("--threads", default=default_threads(),
+                        help="comma separated thread limits, integers or "
+                             "'auto' (default: powers of two up to the "
+                             "cores, the cores, and auto)")
+    parser.add_argument("--distributions", default="uniform,skewed-90",
+                        help="comma separated distributions "
+                             "(default: uniform,skewed-90)")
+    parser.add_argument("--repeats", type=int, default=3,
+                        help="runs per cell, the minimum is reported "
+                             "(default: 3)")
+    parser.add_argument("--label", default=os.uname().nodename,
+                        help="machine label for the CSV (default: hostname)")
+    parser.add_argument("--seed", type=int, default=42,
+                        help="generator seed (default: 42)")
+    parser.add_argument("--keep", action="store_true",
+                        help="keep the generated inputs")
+    args = parser.parse_args()
+
+    sizes = integers(args.sizes, "--sizes")
+    bins_list = integers(args.bins, "--bins")
+    distributions = [x.strip() for x in args.distributions.split(",")
+                     if x.strip()]
+    threads_list = [x.strip() for x in args.threads.split(",") if x.strip()]
+    if not distributions or not threads_list:
+        raise SystemExit("cumhis-sweep: --distributions and --threads "
+                         "cannot be empty")
+    if any(t != "auto" and not t.isdigit() for t in threads_list):
+        raise SystemExit("cumhis-sweep: --threads takes integers or 'auto': "
+                         + args.threads)
+    if args.repeats < 1:
+        parser.error("--repeats must be at least 1")
+
+    here = pathlib.Path(__file__).resolve().parent
+    gen = here / "cumhis-gen"
+    par = here / "cumhis-parallel"
+    for tool in (gen, par):
+        if not tool.exists():
+            raise SystemExit(f"cumhis-sweep: {tool.name} not found next to "
+                             "cumhis-sweep (run ./cumhis-build first)")
+
+    inputs = tempfile.mkdtemp(prefix="cumhis-sweep-")
+
+    def input_path(size, distribution):
+        """ Generate once per (size, distribution), reuse for the matrix. """
+        path = pathlib.Path(inputs) / f"input-{size}-{distribution}.csv"
+        if not path.exists():
+            cmd = [str(gen), "--amount", str(size), "--seed", str(args.seed)]
+            if distribution == "skewed-90":
+                cmd += ["--distribution", "skewed-90",
+                        "--bins", str(max(bins_list))]
+            log(f"generating {distribution} of {size} numbers")
+            with open(path, "w") as out:
+                subprocess.run(cmd, check=True, stdout=out)
+        return path
+
+    total = len(sizes) * len(distributions) * len(bins_list) \
+        * len(threads_list) * args.repeats
+    done = 0
+
+    def log(message):
+        print(f"cumhis-sweep: [{done}/{total}] {message}",
+              file=sys.stderr, flush=True)
+
+    def measure(path, bins, threads):
+        """ One run of cumhis-parallel; (tag, effective threads, ms). """
+        cmd = [str(par), "--file", str(path), "--bins", str(bins)]
+        if threads != "auto":
+            cmd += ["--threads", threads]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise SystemExit(f"cumhis-sweep: cumhis-parallel failed: "
+                             f"{result.stderr.strip()}")
+        match = LINE.search(result.stderr)
+        if not match:
+            raise SystemExit(f"cumhis-sweep: cannot parse the timing line: "
+                             f"{result.stderr.strip()}")
+        _, _, tag, effective, auto_marker, ms = match.groups()
+        return tag, int(effective or 1), bool(auto_marker), float(ms)
+
+    print("label,size,distribution,bins,threads,effective,tag,ms", flush=True)
+    try:
+        for size in sizes:
+            for distribution in distributions:
+                path = input_path(size, distribution)
+                for bins in bins_list:
+                    for threads in threads_list:
+                        best = None
+                        tag = effective = 0
+                        auto = False
+                        for _ in range(args.repeats):
+                            done += 1
+                            log(f"{distribution} {size} numbers, "
+                                f"{bins} bins, {threads} threads")
+                            tag, effective, auto, ms = measure(
+                                path, bins, threads)
+                            best = ms if best is None or ms < best else best
+                        log(f"-> {tag}"
+                            + (", auto" if auto else "")
+                            + f", {effective} threads, {best} ms")
+                        print(f"{args.label},{size},{distribution},{bins},"
+                              f"{threads},{effective},{tag},{best}",
+                              flush=True)
+    finally:
+        if args.keep:
+            log(f"inputs kept at {inputs}")
+        else:
+            shutil.rmtree(inputs, ignore_errors=True)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

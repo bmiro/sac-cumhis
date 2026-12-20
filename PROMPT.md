@@ -221,4 +221,319 @@ Decisions:
   1000 bins, single value), error paths intact, scaling table
   re-measured fresh.
 
+## Interaction 4 - auto threads, the sweep and the two machines
+
+> "Implement threads auto, I suspect that this auto should set the
+> threads to min(bins, cores) so it takes as much threads as bins if
+> bins are less than cpu cores or cores if there are more bins than
+> cpu cores. But to ensure that I want to run tests on two scenarios,
+> this laptop and a 2x AMD Epyc 9655 96 core Server. [...] a flag to
+> the build script with --apptainer should be added."
+>
+> "Reduce the sizes so anything takes longer that ~10-15min. In the
+> laptop I want to try the same bins as the server but on the laptop
+> reduced threads. I want to show first uniform vs skewed on the
+> laptop and have the conclusion. Then i want to compare laptop vs
+> server with the uniform that is the one that will take advantage of
+> the paralelism."
+
+Decisions:
+
+- **Threads auto**: --threads 0 now caps the workers at
+  min(bins, default_concurrency()) via tbb::global_control. It is
+  implemented exactly as the hypothesis under test, not as a proven
+  rule: the stderr line marks the choice ("4 threads (auto)") and
+  --threads N stays the manual ground truth the sweep compares it
+  against. (For the record: since the counting is data-parallel, more
+  workers than bins may still pay; the EPYC sweep will settle it.)
+- **cumhis-gen streams**: writes the sequence in chunks of one million
+  values, ~50MB of memory at any size, so server sizes (up to 1G) are
+  practical and a busy 16GB laptop is safe. Consequence: chunking
+  consumes the RNG differently, so the same seed yields a different
+  byte stream than interactions 1-3 (still reproducible per version).
+- **cumhis-build --apptainer**: the same compile via apptainer exec
+  docker://mfisherman/onetbb run from the repository directory, as the
+  invoking user (no volumes, no user mapping); the docker path is
+  unchanged. Apptainer is not available on the laptop, so the server
+  run will be its first exercise.
+- **cumhis-sweep** (new, python3 stdlib): the measurement matrix as a
+  CSV (label,size,distribution,bins,threads,effective,tag,ms). One
+  input per (size, distribution), fixed seed, reused by the whole
+  matrix; the skewed-90 input is generated once with the largest bins
+  of the sweep so the 90% hot bin survives every bins value the
+  program runs with (verified: 92.5% in program bin 0 when the program
+  uses 4 bins). It reports the minimum of --repeats (default 3), the
+  standard for microbenchmarks, and tags each row with --label (the
+  hostname by default) so the laptop and server CSVs merge. The
+  effective column is what the binary reports on stderr, which is
+  where the auto choice shows.
+- **The experiments protocol** (README): the bins list is shared by
+  both machines, 4,8,16,64,192,1024, so their charts line up. 
+  Experiment 1, the distribution: uniform vs skewed-90 on the laptop
+  at 10M with reduced threads (1,2,4,8,auto), with its conclusion.
+  Experiment 2, laptop vs server with uniform only, because
+  experiment 1 already proves the distribution does not matter: laptop
+  1,2,4,8,auto; server 1,2,4,8,16,32,64,96,192,auto at 10M and trimmed
+  grids for 100M and 1G. The perfect match points live inside the
+  matrices (8/8 on the laptop, 192/192 on the server) plus dedicated
+  one-liners. Every documented command fits in ~10-15 minutes.
+- **Checked before delivery**: rebuild; the whole correctness battery
+  still identical to cumhis-simple (the auto path included); auto
+  picks 1/4/8 workers for 1/4/1000 bins, exactly min(bins, cores);
+  explicit --threads unchanged; reproducible generator with pinned
+  min/max; error paths. Experiment 1 was executed twice end to end
+  (~6 min each, and the progress counter bug it exposed — the total
+  ignored --repeats — was fixed) but both runs landed on a busy
+  machine (background browser load inflated every number by 30% or
+  more, uniformly), so per the idle-machine rule the README table
+  comes from the idle-window measurements instead: uniform vs skewed
+  identical at every thread limit (33.4/17.9/10.2/9.5 vs
+  33.4/17.5/10.3/9.8 ms at 1/2/4/8 threads) and across bins 4..1024
+  (sequential, both inputs, 34-36 ms).
+
+## Interaction 5 - the bundled oneTBB runtime
+
+> "I've got an error while running: cumhis-parallel: error while
+> loading shared libraries: libtbb.so.12: cannot open shared object
+> file [...] this is an HPC cluster that uses lmod and openhpc it may
+> be needed to check something or load some module perhaphs?"
+>
+> (module spider tbb lists tbb/2021.10.0, tbb/2021.11, tbb/2022.0)
+
+Diagnosis: the build works (apptainer compiles fine), but the binary
+runs natively on the cluster and the cluster has no libtbb.so.12 in
+its default library path — a host runtime dependency the build had
+not bundled.
+
+Decisions:
+
+- **The binaries carry their own oneTBB runtime.** cumhis-build now
+  copies libtbb.so.12 from /opt/onetbb/lib next to the binaries (the
+  image's ldd shows it needs only system libs, so one file is enough)
+  and links cumhis-parallel with -Wl,-rpath,'$ORIGIN'
+  -Wl,--disable-new-dtags. No host TBB and no module are needed on any
+  machine; --disable-new-dtags keeps the lookup RPATH-transitive, so
+  if a cluster ever needs libstdc++ bundled too, the same mechanism
+  already works.
+- A side effect worth having: container, laptop and cluster now all
+  run the very same oneTBB build (2021.19 from the image) instead of
+  each machine's own, which keeps the timings comparable.
+- **The lmod route is documented, not required**: `module spider tbb`
+  on the cluster shows tbb/2021.10.0, 2021.11 and 2022.0 — all
+  libtbb.so.12 ABI, so `module load tbb/2022.0` would have fixed it
+  too, but the bundled runtime removes the dependency instead of
+  configuring it.
+- Contingency noted for the first cluster run: a GLIBCXX_x.y not found
+  error (cluster libstdc++ older than the container's) would be fixed
+  by extending the same bundling to libstdc++.so.6 / libgcc_s.so.1.
+- Checked before delivery: readelf shows RPATH [$ORIGIN], ldd resolves
+  libtbb.so.12 to the bundled copy next to the binary, and the whole
+  correctness battery still matches cumhis-simple on the bundled
+  runtime (this laptop now runs it instead of Debian's TBB 2022.1);
+  docker path rebuilt; the apptainer path gets its first real exercise
+  on the cluster (rebuild there once and rerun the sweep).
+
+## Interaction 6 - the glibc wall and the native cluster build
+
+> "cumhis-parallel: /lib64/libc.so.6: version `GLIBC_2.38' not found
+> (required by ./cumhis-parallel) [...] (required by ./libtbb.so.12)
+> [...] libstdc++.so.6: version `CXXABI_1.3.15' not found (required by
+> ./libtbb.so.12)"
+
+Diagnosis: three failures, one root cause. The container toolchain
+(Ubuntu 24.04, glibc 2.39, GCC 14) builds for a newer libc than the
+cluster ships: the binary itself asks for GLIBC_2.38 symbols (GCC 14
+maps strtoll to __isoc23_strtol, a glibc 2.38 function), the bundled
+image-built libtbb.so.12 asks for them too, and the cluster's
+libstdc++ (GCCcore 13.3.0) lacks CXXABI_1.3.15 for that libtbb. The
+planned contingency (bundling libstdc++/libgcc) cannot help: a libc
+version cannot be bundled.
+
+Decisions:
+
+- **The cluster builds natively with its own modules.** cumhis-build
+  gains --native: no container, the toolchain of the current shell
+  (module load GCCcore/13.3.0 tbb/2022.0 first). With EasyBuild's
+  EBROOTTBB set, it compiles with -I$EBROOTTBB/include and links the
+  module's own libtbb.so.12 by path (no unversioned libtbb.so symlink
+  needed — that detail bit the first attempt) and bundles that copy
+  next to the binary, replacing any leftover from another build.
+  Without EBROOTTBB it falls back to -ltbb of the host (with a
+  friendly error when the oneTBB headers are missing). The $ORIGIN
+  rpath bundling stays, so the sweep still runs with no module loaded.
+- --apptainer stays for modern-glibc hosts without docker; the README
+  documents the glibc rule (build with a libc no newer than the oldest
+  machine that must run the binary) and the honest consequence: the
+  bundled runtime is the image's oneTBB on docker hosts and the
+  module's on the cluster — same ABI, different build, so absolute
+  times across machines must be compared with care.
+- Checked here: --native with a fake module directory (the image's
+  headers plus a library by path — the bundled file visibly swapped),
+  the friendly no-headers error on this laptop, and the canonical
+  docker build restored with the battery green. The real cluster run
+  (module load GCCcore/13.3.0 tbb/2022.0; ./cumhis-build --native) is
+  the route's first exercise.
+
+## Interaction 7 - the Intel compiler for the cluster build
+
+> "On the cluster i want to use: module load intel/2024.0.0 tbb/2022.0
+> will it work?"
+>
+> "I want --native to use intels compiler instead of gcc, maybe another
+> parameter name would me more appropiate than native"
+
+Decisions:
+
+- The no-container mode is now **--intel**, chosen over --here/--local/
+  keep-native, and it requires the Intel compiler instead of falling
+  back to g++ (a mode named after Intel should not quietly compile
+  with GNU): without icpx it errors out pointing at
+  `module load intel/2024.0.0 tbb/2022.0`. Docker mode remains the g++
+  path for laptops.
+- The answer to the module question is yes, and the build is immune to
+  module interference by construction: TBB resolves through EBROOTTBB
+  (the tbb module) first, TBBROOT (the oneTBB inside oneAPI) second —
+  so `module load intel/2024.0.0` alone also works — and the system
+  (-ltbb) last; explicit -I beats CPATH, the library is linked by path
+  so no LIBRARY_PATH search happens, and at run time the bundled
+  libtbb.so.12 is found through RPATH $ORIGIN, which is searched
+  before LD_LIBRARY_PATH. The script prints which library it bundles.
+- **New guard in every build mode**: after linking, ldd must resolve
+  every library or the build fails printing the offenders. It is the
+  exact failure class that bit the cluster twice, now caught at build
+  time. (The detection was verified against a real "=> not found"
+  case; the laptop cannot trigger it naturally because Debian's
+  system libtbb silently takes over when the bundled copy is gone.)
+- The glibc rule holds unchanged for icpx: it compiles against the
+  libc of the machine it runs on, so a cluster-built binary stays
+  cluster-compatible.
+- Checked before delivery: a fake icpx shim exercises both the
+  EBROOTTBB and TBBROOT branches end to end (bundled library printed
+  and confirmed by ldd, example output 3,4,5,6), the friendly
+  no-icpx error, the guard's grep against a genuine unresolved
+  library, and the canonical docker build restored with the battery
+  green. The real icpx on the cluster is the first true exercise.
+
+## Interaction 8 - the headers are wherever the module put them
+
+> "cumhis-build: bundling /opt/intel/oneapi/tbb/2022.0/lib/libtbb.so.12
+> cumhis-parallel.cpp:41:10: fatal error: 'oneapi/tbb/blocked_range.h'
+> file not found"
+
+Diagnosis: the compiler and the library both resolved on the cluster
+(icpx from the intel module, the library found under TBBROOT — which
+also says the cluster's tbb module is Intel-layout, not EasyBuild:
+EBROOTTBB was unset). The include directory, though, was assumed to be
+<root>/include, and on this cluster that directory does not hold
+oneapi/tbb/blocked_range.h (a runtime-only deployment, most likely).
+
+Decisions:
+
+- **The include root is searched, not assumed.** After the library is
+  found, the script searches the root that provided it for
+  oneapi/tbb/blocked_range.h and derives the -I from wherever the
+  header actually lives, so any module layout works (include/,
+  dist/include/, ...).
+- If the root has the library but no headers, the build fails with an
+  actionable diagnostic: the EBROOTTBB/TBBROOT values plus
+  `module show tbb/2022.0` and
+  `find /opt/intel/oneapi -name blocked_range.h` to locate the devel
+  module or another tbb version that ships headers.
+- Checked here: a fake root with headers in a nonstandard layout
+  (dist/include/oneapi/tbb) builds through the search; a fake
+  runtime-only root produces the diagnostic; the canonical docker
+  build restored with the battery green. If the cluster still fails,
+  the next datum is the find output on talaia.
+
+## Interaction 9 - the cluster's oneAPI layout, mapped
+
+> "find /opt/intel/oneapi -name blocked_range.h
+>   /opt/intel/oneapi/tbb/2021.11/include/{tbb,oneapi/tbb}/blocked_range.h
+>   /opt/intel/oneapi/tbb/2021.10.0/include/...
+>   /opt/intel/oneapi/dpl/2022.3/include/pstl_offload/oneapi/tbb/...
+>   /opt/intel/oneapi/2024.0/include/{tbb,oneapi/tbb}/blocked_range.h
+> module show tbb/2022.0 -> Lua error: unexpected symbol near ']'
+> ls /opt/intel/oneapi/tbb/2022.0/ -> env etc lib share"
+
+Diagnosis: the cluster's tbb/2022.0 module is runtime-only (its tree
+has no include/) and its modulefile is broken besides (a Lua syntax
+error, worth telling the cluster admins; it still exports TBBROOT,
+which is why the build half-worked). The full headers live in the
+2021.10.0 and 2021.11 trees and in the unified /opt/intel/oneapi/2024.0
+tree, which matches the intel/2024.0.0 module the build compiles with.
+
+Decisions:
+
+- **The TBB search walks the module roots and their ancestors** (oneAPI
+  keeps versioned component trees under a shared parent) plus the
+  standard /opt/intel/oneapi as a last resort, so
+  `module load intel/2024.0.0` alone is enough — the broken tbb/2022.0
+  is no longer needed.
+- It prefers a **self-consistent tree**: library and headers together
+  in the same versioned directory, which on talaia resolves to
+  /opt/intel/oneapi/2024.0. The -I is derived from the real header
+  location, only the oneapi/tbb layout counts (that is what the source
+  includes), pstl_offload shims are excluded, and the newest version
+  wins through a version key (the component before /include/ sorted
+  with sort -V — a plain sort preferred tbb/2021.11 over 2024.0
+  lexicographically, caught in testing).
+- If the header tree has no library next to it, the script pairs it
+  with a found library (same libtbb.so.12 ABI) and prints a loud note;
+  -ltbb remains the last resort after that.
+- Checked before delivery: a cluster-replica fake tree (runtime-only
+  2022.0, full 2021.11, unified 2024.0 and a pstl_offload decoy)
+  resolves to the 2024.0 library; the pairing path bundles and runs
+  (3,4,5,6); the no-headers diagnostic prints the searched roots; the
+  canonical docker build is restored with the battery green. On talaia:
+  update cumhis-build, module load intel/2024.0.0, ./cumhis-build
+  --intel — expect "bundling /opt/intel/oneapi/2024.0/lib/libtbb.so.12".
+
+## Interaction 10 - one source for two oneTBB eras
+
+> "error: redefinition of 'tbb'
+>   49 | namespace tbb = oneapi::tbb;
+>  note: previous definition is here
+>   32 | namespace tbb {"
+
+Diagnosis: oneTBB 2022.0 (the headers inside the cluster's unified
+/opt/intel/oneapi/2024.0 tree) defines a real `namespace tbb` itself,
+while oneTBB 2021.x — like the lab image's — leaves it free, so the
+source's own `namespace tbb = oneapi::tbb;` alias collides only with
+the newer headers.
+
+Decisions:
+
+- The alias is gone and the source qualifies everything explicitly as
+  **oneapi::tbb::** (global_control, info, blocked_range, parallel_for,
+  parallel_reduce, parallel_scan, enumerable_thread_specific): both
+  oneTBB eras define that namespace, so one spelling compiles against
+  the lab image's 2021.x and the cluster's 2022.0 alike, and no
+  redefinition is possible by construction.
+- A side effect worth having: the cluster build now pairs headers
+  2022.0 with the bundled library 2022.0 from the same tree — a
+  perfectly version-matched pair instead of the earlier mix.
+- Checked before delivery: docker build against the image's 2021.x
+  headers (the old-era side of the change), the full correctness
+  battery green, and both paths (auto and --threads 1) smoke-tested on
+  the example. The cluster rerun validates the 2022.0 side.
+
+## Interaction 11 - what gets committed
+
+> "I see on the repo the file libttb.so.12 is it needed to be
+> commited?"
+
+Decisions:
+
+- **No.** libtbb.so.12 is a per-machine build artifact: cumhis-build
+  regenerates it in every mode, and the right copy depends on the
+  machine that built it (the image's oneTBB 2021.19 on glibc-2.39
+  hosts, the cluster module's 2022.0 on talaia). Committing it would
+  hand a wrong-libc runtime to whoever clones next and silently
+  resurrect the GLIBC_2.38 failure; the binaries it serves are not
+  committed either, for the same glibc rule.
+- A .gitignore keeps the status clean instead: the two binaries, the
+  bundled runtime and the editor swap files. Everything else (the
+  experiment CSVs, the paper) stays visible, to be curated and
+  committed like any other content.
+
 

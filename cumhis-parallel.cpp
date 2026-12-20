@@ -17,10 +17,12 @@
 //
 //     ./cumhis-parallel [--file input.csv] [--bins 4] [--threads N]
 //
-// --threads 0 (default) lets oneTBB use all cores, --threads N caps the
-// workers (tbb::global_control), and --threads 1 runs the plain
+// --threads N caps the workers (oneapi::tbb::global_control); --threads 0 (the
+// default) is auto: min(bins, cores), the hypothesis under test that
+// more workers than bins do not pay. --threads 1 runs the plain
 // sequential path, the same algorithm as cumhis-simple, as the
-// in-binary baseline.
+// in-binary baseline. The stderr line says what ran and how many
+// workers were allowed: "4 threads (auto)" marks the auto choice.
 
 #include <algorithm>
 #include <cctype>
@@ -43,8 +45,6 @@
 #include <oneapi/tbb/parallel_for.h>
 #include <oneapi/tbb/parallel_reduce.h>
 #include <oneapi/tbb/parallel_scan.h>
-
-namespace tbb = oneapi::tbb;
 
 using Clock = std::chrono::steady_clock;
 using Numbers = std::vector<long long>;
@@ -159,11 +159,26 @@ int main(int argc, char **argv)
 
         const bool sequential = options.threads == 1;
 
-        std::unique_ptr<tbb::global_control> control;
-        if (!sequential && options.threads > 0)
-            control = std::make_unique<tbb::global_control>(
-                tbb::global_control::max_allowed_parallelism,
-                options.threads);
+        // The thread limit: an explicit --threads N wins; the default
+        // (0) is auto, min(bins, cores) — the hypothesis under test.
+        // (Whether more workers than bins pay or not is what the
+        // sweep on the machines measures; --threads N is the ground
+        // truth to compare the auto choice against.)
+        std::unique_ptr<oneapi::tbb::global_control> control;
+        long long limit = 0;
+        bool automatic = false;
+        if (!sequential) {
+            if (options.threads > 0) {
+                limit = options.threads;
+            } else {
+                limit = std::min(options.bins,
+                                 static_cast<long long>(
+                                     oneapi::tbb::info::default_concurrency()));
+                automatic = true;
+            }
+            control = std::make_unique<oneapi::tbb::global_control>(
+                oneapi::tbb::global_control::max_allowed_parallelism, limit);
+        }
 
         auto start = Clock::now();
 
@@ -189,9 +204,9 @@ int main(int argc, char **argv)
                 ++counts[(value - min) * bins / span];
         } else {
             // 1. min and max define the range, one parallel_reduce
-            MinMax minmax = tbb::parallel_reduce(
-                tbb::blocked_range<size_t>(0, n), MinMax{},
-                [&](const tbb::blocked_range<size_t> &range, MinMax acc) {
+            MinMax minmax = oneapi::tbb::parallel_reduce(
+                oneapi::tbb::blocked_range<size_t>(0, n), MinMax{},
+                [&](const oneapi::tbb::blocked_range<size_t> &range, MinMax acc) {
                     for (size_t i = range.begin(); i < range.end(); ++i) {
                         const long long value = numbers[i];
                         if (value < acc.min)
@@ -214,11 +229,11 @@ int main(int argc, char **argv)
             //    input costs the same as a uniform one. The thread-local
             //    arrays are combined once at the end.
 
-            tbb::enumerable_thread_specific<std::vector<long long>>
+            oneapi::tbb::enumerable_thread_specific<std::vector<long long>>
                 locals([=] { return std::vector<long long>(bins, 0); });
-            tbb::parallel_for(
-                tbb::blocked_range<size_t>(0, n),
-                [&](const tbb::blocked_range<size_t> &range) {
+            oneapi::tbb::parallel_for(
+                oneapi::tbb::blocked_range<size_t>(0, n),
+                [&](const oneapi::tbb::blocked_range<size_t> &range) {
                     std::vector<long long> &local = locals.local();
                     for (size_t i = range.begin(); i < range.end(); ++i)
                         ++local[(numbers[i] - min) * bins / span];
@@ -239,9 +254,9 @@ int main(int argc, char **argv)
                 cumulative[bin] = acc;
             }
         } else {
-            tbb::parallel_scan(
-                tbb::blocked_range<long long>(0, bins), 0LL,
-                [&](const tbb::blocked_range<long long> &range, long long sum,
+            oneapi::tbb::parallel_scan(
+                oneapi::tbb::blocked_range<long long>(0, bins), 0LL,
+                [&](const oneapi::tbb::blocked_range<long long> &range, long long sum,
                     bool is_final) -> long long {
                     for (long long bin = range.begin(); bin < range.end();
                          ++bin) {
@@ -269,10 +284,9 @@ int main(int argc, char **argv)
         std::cerr << "cumhis-parallel: " << n << " numbers, " << bins
                   << " bins, " << tag;
         if (!sequential) {
-            long long limit = options.threads > 0
-                                  ? options.threads
-                                  : tbb::info::default_concurrency();
             std::cerr << ", " << limit << " threads";
+            if (automatic)
+                std::cerr << " (auto)";
         }
         std::cerr << ", " << ms << " ms\n";
     } catch (const std::exception &error) {
