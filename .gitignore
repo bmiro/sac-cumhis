@@ -5,5 +5,14 @@ cumhis-simple
 cumhis-parallel
 libtbb.so.12
 
+# LaTeX build artifacts of the paper (the PDF lives at the root as
+# the-sweet-spot.pdf)
+paper/paper.aux
+paper/paper.log
+paper/paper.out
+paper/paper.fls
+paper/paper.fdb_latexmk
+paper/paper.pdf
+
 # Editor leftovers
 *.swp

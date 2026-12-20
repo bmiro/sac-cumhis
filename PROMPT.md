@@ -705,4 +705,162 @@ Decisions:
   "the full machine", and it still loses 5-10% to 32-64 workers.
 - Nothing committed, as always.
 
+## Interaction 14 - the simplified paper and README
 
+> "I would like the paper to be simplified. Do not use dashes and use
+> simpler english. Like a B2/C1 level. Also now README.md is kinda
+> deprecated. Simplify the README.md to just a summary, how to execute
+> but refer to the paper. also rename paper.pdf to something more eye
+> catchy on the repo so people know what to read. The final PDF should
+> on the root of the repository."
+
+Decisions:
+
+- **The paper is rewritten at B2/C1 English**: short sentences, common
+  words, active voice, and no em-dashes anywhere in the prose (the
+  code listings keep their --flags). The structure, the data, the
+  formulas and the figures are untouched; only the language changed.
+  The hypothesis quotes keep their meaning, rephrased simply.
+- **The PDF lives at the repository root as `the-sweet-spot.pdf`**
+  (chosen over cumhis.pdf and paper.pdf). paper/paper.pdf is gone:
+  there is one canonical copy, and the README links it at the top.
+  The README also carries the two-line rebuild command (texlive
+  docker image, latexmk, copy).
+- **The README is a summary now**: what the practice is, what it
+  found, the build, the example of the assignment, the four tools,
+  the two runtime rules in two lines, the pointer to the paper, and a
+  short AI usage section. The experiments, the design decisions and
+  the scaling tables moved out: the paper is that documentation now.
+- Nothing committed, as always.
+
+
+## Interaction 15 - a copy-paste-friendly PDF
+
+> "On the PDF if I try to copy paste code on the two code columnts it
+> copies from the other column. There is any way to fix that?" (plus
+> the pending single-column abstract request)
+
+Diagnosis with pdftotext: the listings package was the culprit. Its
+own line breaking (breaklines) and per-character placement scrambled
+the text stream: the annex command blocks extracted as interleaved
+fragments from different blocks, exactly what a copy-paste picks up.
+Page 1 also extracted out of order (a stray fragment before the
+abstract), caused by the two-column abstract split.
+
+Decisions:
+
+- The code blocks are now **fancyvrb Verbatim**: each line is one
+  plain text run, so extraction keeps line order and spacing. The
+  long shell lines are broken by hand with backslash continuations
+  (valid shell, no auto-wrapping), and the annex blocks run at
+  scriptsize so nothing overflows.
+- **glyphtounicode + pdfgentounicode=1** added: ligatures and accents
+  copy as the right characters.
+- **The title and the abstract now span the full width** (the
+  previously pending request), done by extending \@maketitle with the
+  abstract inside a full-width minipage; the two columns start right
+  below it.
+- Verified with pdftotext: every code block extracts line by line in
+  order, and page 1 reads title, authors, abstract, in order. The
+  build is clean (0 overfull boxes, 0 unresolved references) and
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 16 - layout, commands and the hardware numbers
+
+> "I want the AI usage after the conclusions but before the anex with
+> the data. I want the commands anex to be one column. And the B anex
+> with the data tables to not be mixet with the A anex of code even I
+> want each annex to start in a new page." (plus: add a generate-data
+> command and a cumhis-parallel run command to the annex, remove the
+> user/ssh/slurm references, make the memory correlation explicit with
+> the real cores and cache of the hardware, and simplify the abstract
+> back to the centered in-column form with less numbers)
+
+Decisions:
+
+- **The AI usage section now sits right after the Conclusions**, before
+  the annexes, in the normal flow.
+- **Annex A (Commands) is one column** (\\onecolumn, its own page): the
+  long command lines unwrap, and two new commands open it, with their
+  real output: generating the data (cumhis-gen with a fixed seed) and
+  running cumhis-parallel on that file.
+- **The ssh, sinfo and srun block is gone** (no user, no host, no
+  slurm): the server part is generic now, build with
+  ./cumhis-build --intel, run the same sweeps labelled with the
+  machine name, on an exclusive allocation of a node.
+- **Annex B (Data tables) starts on its own page** (\\twocolumn after
+  annex A), never mixed with the commands.
+- **The hardware facts are explicit and verified** (lscpu on both
+  machines, in the methodology and in section 9): the laptop has
+  1.25 MiB of L2 per core and 8 MiB of shared L3; the server has
+  1 MiB of L2 per core and 32 MiB of L3 in each of its 24 L3 domains.
+  The correlation is spelled out: the sweet-spot band of 32-64 workers
+  at ten million numbers means chunks of 1.25-2.5 MiB per worker, the
+  range from the per-core L2 into the L3 domains, and the CHUNK
+  constant (2 MiB) sits inside that band, which is why the same
+  constant works on both machines. The sequential slope is reworded
+  honestly: it is how fast one core can stream the array from memory,
+  twice per run, not peak RAM bandwidth.
+- **The abstract is back to the centered in-column form** and is
+  conceptual now: no thresholds, no formulas, no percentages, just the
+  refuted idea, the proved one, and that the program applies both
+  rules by itself.
+- Verified: 8 pages, 0 overfull boxes, 0 unresolved references, AI
+  usage after Conclusions, annex A alone and full width, annex B on a
+  fresh page, and no ssh/srun/user references in the PDF text.
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 17 - abstract centered and the annex tables packed
+
+> "The abstract should be one column and centered. The last two data
+> tables are too separated they seem could fit on the previous page."
+
+Decisions:
+
+- **The abstract is now one column wide and centered on the page**:
+  the title spans both columns, and under it the abstract sits in a
+  centered minipage of exactly the column width (the classic layout
+  between the full-width and the in-column versions tried before).
+- **Annex B is single column too**, continuing after annex A with a
+  plain page break (it still starts on its own fresh page and is never
+  mixed with the commands annex). The wide EPYC 10M matrix becomes a
+  normal table, and the floats now pack tightly: page 7 holds tables 4
+  to 6, page 8 holds tables 7 to 9 together, so the last two tables
+  that used to drift apart are adjacent.
+- Verified: 8 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+
+## Interaction 18 - abstract width and the one-page annex
+
+> "I want the abstract word to be centered and the text block to be
+> wider, now is the size of one column but centered i want it to be
+> 75% of the space. Could be that usully is centered intead of
+> justified? The B Annex should be two columns but reorganize the
+> tables so the small ones fits into the two column schema but the big
+> one takes two column space and all of them fit in one page."
+
+Decisions:
+
+- **The abstract block is now 75% of the text width**, centered on the
+  page under the spanning title; the Abstract word stays centered. On
+  the centered-vs-justified question: abstracts are usually
+  justified, so the text stays justified (centered body text is for
+  titles and quotes).
+- **Annex B is two columns again and everything fits on one page**.
+  The LaTeX trap that made the wide table drift before is that a
+  table* can never be placed on the page it is declared on, so the
+  EPYC 10M matrix now goes directly in the full-width \twocolumn[]
+  argument at the top of the annex page (its caption via
+  \captionof, so it keeps a number and a label), and the five small
+  tables are non-floating [H] blocks in the columns. Verified by
+  extraction: all six tables on the annex page, the wide one spanning
+  the top and the small ones stacked in the columns.
+- The table numbering shifts accordingly (the 10M matrix is Table 4,
+  first on the page); every reference updates automatically. The
+  build is clean: 7 pages, 0 overfull boxes, 0 unresolved references.
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.

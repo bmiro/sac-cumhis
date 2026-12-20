@@ -8,18 +8,17 @@
 \usepackage{booktabs}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
-\usepackage{listings}
+\usepackage{fancyvrb}
+\usepackage{float}
+\usepackage{caption}
 \usepackage{xcolor}
 \usepackage[hidelinks]{hyperref}
+\input{glyphtounicode}
+\pdfgentounicode=1
 
-\definecolor{codegray}{gray}{0.96}
-\lstset{
-  basicstyle=\ttfamily\footnotesize,
-  backgroundcolor=\color{codegray},
-  breaklines=true,
-  columns=fullflexible,
-  keepspaces=true
-}
+\definecolor{codeframe}{gray}{0.6}
+\fvset{fontsize=\footnotesize, frame=single, framerule=0.3pt,
+       rulecolor=\color{codeframe}, framesep=2.5mm}
 
 \title{Cumulative histograms with Intel oneTBB:\\
        the sweet spot follows the memory system}
@@ -32,47 +31,66 @@
 }
 \date{}
 
+% The title spans both columns, and under it the abstract is one
+% column wide, centered on the page. \@maketitle is what \maketitle
+% puts inside \twocolumn[] in twocolumn articles.
+\makeatletter
+\def\@maketitle{%
+  \newpage
+  \null
+  \vskip 2em%
+  \begin{center}%
+    {\LARGE \@title \par}%
+    \vskip 1.5em%
+    {\large
+      \lineskip .5em%
+      \begin{tabular}[t]{c}
+        \@author
+      \end{tabular}\par}%
+    \vskip 1em%
+    {\large \@date}%
+  \end{center}%
+  \par
+  \begin{center}
+    \begin{minipage}{0.75\textwidth}
+      \begin{abstract}
+We compute the cumulative histogram of a vector of integers. We first
+wrote a simple sequential program as a reference. Then we wrote a
+parallel program with three oneTBB patterns: \texttt{parallel\_reduce}
+for the range, \texttt{parallel\_for} over thread-local bins for the
+counts, and \texttt{parallel\_scan} for the cumulative pass. We
+started with a natural idea: the best performance comes when the
+number of bins, the number of threads and the number of cores all
+match. The measurements, on a small laptop and on a large server, show
+that this idea is wrong. The counting splits the data between threads,
+and each thread counts into its own private bins. So workers beyond
+the bin count still help, and the real limit is the memory system. The
+hypothesis the data supports is different: the sweet spot comes from
+giving each worker a chunk of data that fits its private cache. The
+bin count never limits the parallelism. The input distribution does
+not matter. And parallelism only pays above a size that we measured.
+The program applies both rules by itself, and everywhere we measured
+the rules pick a configuration as good as the best manual one.
+      \end{abstract}
+    \end{minipage}
+  \end{center}
+  \par\vskip 1.5em}
+\makeatother
+
 \begin{document}
 \maketitle
-
-\begin{abstract}
-We compute the cumulative histogram of a vector of integers with a
-deliberately simple sequential reference and a parallel implementation
-built on three oneTBB patterns: \texttt{parallel\_reduce} for the
-range, \texttt{parallel\_for} over thread-local bins for the counts and
-\texttt{parallel\_scan} for the cumulative pass. We started from a
-natural hypothesis --- that the sweet spot is where the number of bins,
-the thread limit and the number of physical cores match --- and the
-measurements refute it on both a 4-core laptop and a 192-core EPYC
-server: the counting is data-parallel over private state, so workers
-beyond the bins help (up to $3.6\times$ when the histogram is coarse),
-and beyond a cache-sized chunk per worker extra workers only add
-coordination on a memory-bound loop. The hypothesis the measurements do
-support is that \emph{the sweet spot is set by the memory system}:
-each worker should own about $2$\,MiB of data, the bin count never
-limits parallelism (4 to 1024 bins are indistinguishable), the input
-distribution is irrelevant (skewed-90 costs the same as uniform, there
-is no shared counter to contend on), and parallelism pays from about
-$2\cdot10^5$ numbers on. We turn that into two runtime rules the
-program applies by itself --- sequential below the measured crossover,
-$\min(\text{cores}, \max(4, \lceil n/\text{CHUNK}\rceil))$ workers
-above --- and validate them at every measured point on both machines,
-where the rules match or beat the best explicit configuration
-(their worst case is within $1$\% of it, against $3.6\times$ for the
-hypothesis they replaced).
-\end{abstract}
 
 \section{Introduction}
 
 The assignment behind this practice (SAC, Universitat de les Illes
-Balears) asks for the cumulative histogram of a numerical vector using
-Intel oneTBB, with a sequential reference used to evaluate the
-correctness and performance of the parallel implementation. The
-complete prompt log of the development, including every decision
-described here, is kept in \texttt{PROMPT.md}; the repository contains
-the generator, the two implementations and the measurement tooling.
+Balears) asks for the cumulative histogram of a vector of numbers with
+Intel oneTBB. It asks for a sequential reference, and it asks to use
+that reference to check the correctness and the performance of the
+parallel version. The full log of the development is in
+\texttt{PROMPT.md}. The repository has the generator, the two programs
+and the measurement tools.
 
-This paper restructures that practice around a hypothesis and its
+This paper restructures the practice around a hypothesis and its
 refutation. We started from a natural one:
 
 \begin{quote}
@@ -81,76 +99,77 @@ across bins, matching the bin size and the threads and the physical
 cores achieves sweet-spot performance.}
 \end{quote}
 
-The measurements refute it, and the reasons are the interesting part
-(\S\ref{sec:scaling}): the histogram counting is parallel over the
-\emph{data} into per-thread private state, so there is nothing to
-balance across bins --- workers beyond the bin count are free --- and
-the real limiter is the memory system, which saturates well before the
-core count. The hypothesis the data does support, and that this paper
-states, tests and implements, is:
+The measurements show this idea is wrong, and the reasons are the
+interesting part (section~\ref{sec:scaling}). The counting is parallel
+over the data, not over the bins. Each thread counts into its own
+private bins. So workers beyond the bin count are free. The real limit
+is the memory system, and the machine reaches it well before the core
+count. The idea the data does support, and that this paper states,
+tests and implements, is:
 
 \begin{quote}
 \emph{The sweet-spot worker count is set by the memory system: each
 worker should own a chunk of about $2$\,MiB (its per-core cache
-scale), capped by the core count; the bin count never limits
-parallelism; skewed inputs behave like uniform ones; and parallelism
+scale), capped by the core count. The bin count never limits
+parallelism. Skewed inputs behave like uniform ones. And parallelism
 pays from about $2\cdot10^5$ numbers on.}
 \end{quote}
 
-Each measurement axis below corresponds to one of the study questions
-of the assignment: the distribution (\S\ref{sec:distribution}), the
-granularity (\S\ref{sec:granularity}), the input size
-(\S\ref{sec:rule}) and the number of cores
-(\S\ref{sec:scaling}). Each ends with its conclusion, and the paper
-closes with the two runtime rules the measurements produced.
+Each measurement axis below answers one of the study questions of the
+assignment: the distribution (section~\ref{sec:distribution}), the
+granularity (section~\ref{sec:granularity}), the input size
+(section~\ref{sec:rule}) and the number of cores
+(section~\ref{sec:scaling}). Each section ends with its conclusion.
+The paper closes with the two runtime rules that came out of the
+measurements.
 
 \section{The cumulative histogram}
 
 Given a vector of $n$ integers and $B$ bins, the histogram counts how
-many values fall on each bin and the cumulative histogram is the
-running sum of those counts. For the example of the assignment,
-the vector $[0, 1, 1, 4, 5, 9]$ with $B=4$ gives bin counts
-$[3,1,1,1]$ and cumulative histogram $[3,4,5,6]$: the bins are
-$[0,2.5)$, $[2.5,5)$, $[5,7.5)$ and $[7.5,10]$, of width $2.5$ because
-the range holds $\max-\min+1 = 10$ integers split into four.
+many values fall on each bin. The cumulative histogram is the running
+sum of those counts. For the example of the assignment, the vector
+$[0, 1, 1, 4, 5, 9]$ with $B=4$ gives bin counts $[3,1,1,1]$ and
+cumulative histogram $[3,4,5,6]$. The bins are $[0,2.5)$, $[2.5,5)$,
+$[5,7.5)$ and $[7.5,10]$. Their width is $2.5$ because the range holds
+$\max-\min+1 = 10$ integers, split into four.
 
 We place the bins with pure integer arithmetic,
 \[
   \mathrm{bin}(v) \;=\; \frac{(v-\min)\cdot B}{\max-\min+1},
 \]
-which splits the range evenly, always lands $\max$ on the last bin and
-needs no floating point; it is also what makes the example width $2.5$.
-Both implementations below produce bit-identical output on every input
-we tested, which is how correctness is checked: \texttt{diff} the
-stdout of the sequential and the parallel program.
+which splits the range evenly, always puts $\max$ on the last bin and
+needs no floating point. It is also why the example width is $2.5$.
+Both programs produce the same output on every input we tested. This
+is how we check correctness: \texttt{diff} the stdout of the two
+programs.
 
 \section{Implementation}
 \label{sec:implementation}
 
 \subsection{Sequential reference}
 
-The reference (\texttt{cumhis-simple}) is three passes over the data,
-$O(n)$ time and $O(B)$ memory:
+The reference (\texttt{cumhis-simple}) is three passes over the data.
+It takes $O(n)$ time and $O(B)$ memory:
 
 \begin{enumerate}
-\item one pass to find $\min$ and $\max$, which define the range;
-\item one pass incrementing $\mathrm{counts}[\mathrm{bin}(v)]$ per
-      value;
-\item one pass over the bins cumulating the counts.
+\item one pass to find $\min$ and $\max$. They define the range.
+\item one pass that adds one to $\mathrm{counts}[\mathrm{bin}(v)]$ for
+      each value.
+\item one pass over the bins that adds up the counts.
 \end{enumerate}
 
 \subsection{Parallel implementation}
 
 The parallel version (\texttt{cumhis-parallel}) keeps the same three
-steps and the same output format, and maps each pass onto a oneTBB
-pattern:
+steps and the same output format. Each step becomes a oneTBB pattern:
 
 \begin{enumerate}
 \item $\min$ and $\max$ in one \texttt{parallel\_reduce};
-\item the counting as a \texttt{parallel\_for} in which every thread
-      counts into its \emph{own} bins array
-      (\texttt{enumerable\_thread\_specific}), combined once at the
-      end: no shared counter, no atomics, no false sharing;
+\item the counting as a \texttt{parallel\_for}. Every thread counts
+      into its \emph{own} bins array
+      (\texttt{enumerable\_thread\_specific}). The arrays are combined
+      once at the end. There is no shared counter, no atomics and no
+      false sharing;
 \item the cumulative as a \texttt{parallel\_scan} over the bins.
 \end{enumerate}
 
@@ -161,31 +180,32 @@ $2\cdot10^5$ numbers and the parallel path above, with
   W \;=\; \min\!\left(\text{cores},\;
       \max\!\left(4,\; \big\lceil n/262144 \big\rceil\right)\right)
 \]
-workers: one chunk of $262144$ numbers ($2$\,MiB of int64, the
-per-core cache scale) per worker, never fewer than four (the measured
-optimum from the crossover up to a million numbers), never more than
-the cores. \texttt{-{}-threads} always overrides; \texttt{-{}-threads
-1} runs the sequential path as the in-binary baseline. The stderr line
-reports what ran, the worker limit and the time.
+workers. One worker owns a chunk of $262144$ numbers ($2$\,MiB of
+int64, the per-core cache scale). There are never fewer than four
+workers (the measured optimum from the crossover up to a million
+numbers) and never more than the cores. \texttt{-{}-threads} always
+overrides. \texttt{-{}-threads 1} runs the sequential path as the
+baseline inside the same binary. The stderr line reports what ran, the
+worker limit and the time.
 
 \section{The simplest compile and run}
 
 Everything compiles inside the lab container image (g++ and oneTBB
-included), so only docker is needed on the host:
+included). Only docker is needed on the host:
 
-\begin{lstlisting}
+\begin{Verbatim}
 ./cumhis-build
 echo "0,1,1,4,5,9" | ./cumhis-simple --bins 4
 # 3,4,5,6
 echo "0,1,1,4,5,9" | ./cumhis-parallel --bins 4
 # 3,4,5,6
-\end{lstlisting}
+\end{Verbatim}
 
-The full toolchain (generator \texttt{cumhis-gen}, measurement sweeps
-\texttt{cumhis-sweep}, the Intel build for clusters and the glibc rule
-that forces a native build there) is documented in the repository
-README; annex~\ref{sec:commands} lists every command used in this
-paper.
+The full toolchain is documented in the repository README: the
+generator (\texttt{cumhis-gen}), the measurement sweeps
+(\texttt{cumhis-sweep}), the Intel build for clusters and the glibc
+rule that forces a native build there. Annex~\ref{sec:commands} lists
+every command used in this paper.
 
 \section{Methodology}
 
@@ -195,39 +215,45 @@ paper.
 \toprule
  & Laptop & Server (EPYC) \\
 \midrule
-CPU & i5-1130G7 (4C/8T) & 2$\times$ EPYC 9655 (192C, SMT off) \\
+CPU & i5-1130G7 & 2$\times$ EPYC 9655 \\
+cores & 4 (8 threads) & 192 (SMT off) \\
 RAM & 16\,GB & 768\,GB \\
 \bottomrule
 \end{tabular}
-\caption{The two machines. Times are the minimum of
-\texttt{-{}-repeats} runs (3 unless said otherwise), measured around
-the computation only: loading and parsing the input are excluded.}
+\caption{The two machines.}
 \end{table}
 
-Inputs are generated by \texttt{cumhis-gen} with a fixed seed
-(uniform, or skewed-90: 90\% of the values in one bin, the rest uniform
-among the others), \texttt{cumhis-sweep} runs the matrix of sizes,
-bins and thread limits and emits a CSV, and every chart in this paper
-is drawn from those CSVs. Sweeps run on an idle machine: the minimum
-of a few repeats absorbs short noise, not sustained background load.
-The server runs its 192 cores with SMT disabled, spread across eight
-NUMA nodes (two sockets); \texttt{lscpu} inside the allocation is what
-settled the topology, after this paper initially assumed the
-SMT-enabled default of the processor model.
+Times are the minimum of \texttt{-{}-repeats} runs (3 unless said
+otherwise). The clock covers only the computation: loading and parsing
+the input are excluded.
+
+\texttt{cumhis-gen} creates the inputs with a fixed seed (uniform, or
+skewed-90: 90\% of the values in one bin, the rest uniform among the
+other bins). \texttt{cumhis-sweep} runs the matrix of sizes, bins and
+thread limits and writes a CSV. Every chart in this paper comes from
+those CSVs. The sweeps run on an idle machine: the minimum of a few
+repeats absorbs short noise, not a busy background. The server runs
+its 192 cores with SMT off, spread over eight NUMA nodes (two
+sockets). \texttt{lscpu} inside the job settled the topology, after
+this paper first assumed the SMT-on default of the processor model.
+
+The caches matter for the results, so the hardware facts, verified
+with \texttt{lscpu}: the laptop has $1.25$\,MiB of L2 per core and
+$8$\,MiB of shared L3. The server has $1$\,MiB of L2 per core and
+$32$\,MiB of L3 in each of its $24$ L3 domains.
 
 \section{Effect of the input distribution}
 \label{sec:distribution}
 
-The assignment compares a uniform distribution with a skewed one in
-which 90\% of the values fall into one bin and the rest spread
-uniformly among the others, with input size, bins and thread limit
-fixed. We ran the whole matrix for both distributions: ten million
-numbers, six bin counts, four thread limits. Table~\ref{tab:dist-slice}
-shows the bins=4 slice; the full matrices are in
-annex~\ref{sec:tables}.
+The assignment compares a uniform distribution with a skewed one where
+90\% of the values fall in one bin and the rest spread over the other
+bins. The input size, the bins and the thread limit stay fixed. We ran
+the whole matrix for both distributions: ten million numbers, six bin
+counts, four thread limits. Table~\ref{tab:dist-slice} shows the
+bins=4 slice. The full matrices are in annex~\ref{sec:tables}.
 
 \begin{table}[h]
-\centering\small
+\centering\footnotesize
 \input{data/table-distribution-slice.tex}
 \caption{Laptop, ten million numbers, 4 bins (ms).}
 \label{tab:dist-slice}
@@ -254,27 +280,27 @@ thread limit.}
 \label{fig:distribution}
 \end{figure}
 
-\textbf{Conclusion: the input distribution does not affect
-performance.} At every thread limit and every bin count the skewed
+\textbf{Conclusion: the input distribution does not change the
+performance.} At every thread limit and every bin count, the skewed
 input costs the same as the uniform one, within a few percent. The
-reason is structural: every thread counts into its own bins array, so
-there is no shared counter to contend on no matter how skewed the
-values are --- the parallel unit is the data chunk, not the bin, and
-the hot bin is hot only inside each thread's private array. The
-counterexample that proves the point was measured and discarded early
-in the practice: a variant counting into global atomic counters made
-the skew visibly expensive (and made more threads slower). The rest of
-the study therefore uses the uniform distribution, which is the case
-the hypothesis was posed on and the case that shows the parallel gain.
+reason is simple. Every thread counts into its own bins array, so no
+counter is shared, no matter how skewed the values are. The parallel
+unit is the data chunk, not the bin. The hot bin is hot only inside
+each thread's private array. We also measured, and later removed, the
+variant that would make the intuition right: one that counted into
+global atomic counters. There the skew was expensive, and more threads
+made it worse. The rest of the study uses the uniform distribution. It
+is the case the hypothesis was posed on, and the case that shows the
+parallel gain.
 
 \section{Histogram granularity}
 \label{sec:granularity}
 
-With the input size fixed at ten million numbers, the number of bins
-varies over three orders of magnitude (4 to 1024) while the thread
-limit is held fixed. Figure~\ref{fig:granularity} shows both machines;
-the complete matrices are tables~\ref{tab:laptop-uniform}
-and~\ref{tab:epyc-10M} in annex~\ref{sec:tables}.
+The input size stays at ten million numbers. The number of bins varies
+over three orders of magnitude (4 to 1024). The thread limit stays
+fixed. Figure~\ref{fig:granularity} shows both machines. The full
+matrices are tables~\ref{tab:laptop-uniform} and~\ref{tab:epyc-10M} in
+annex~\ref{sec:tables}.
 
 \begin{figure}[h]
 \centering
@@ -324,25 +350,25 @@ bins at fixed thread limits (uniform distribution).}
 \label{fig:granularity-epyc}
 \end{figure}
 
-\textbf{Conclusion: the number of bins does not limit parallelism.}
-From 4 to 1024 bins the parallel time stays flat at a fixed thread
-limit ($\pm5$\%): the counting is data-parallel, each thread hammers
-its own private bins array, and a wider histogram neither adds
-contention nor work. The sequential reference drifts a few percent
-with the granularity (the counts array leaves the cache line at large
-bin counts) but the parallel picture is flat. The only place where
-granularity matters is through the worker rule, and
-section~\ref{sec:scaling} shows what the right rule is.
+\textbf{Conclusion: the number of bins does not limit the
+parallelism.} From 4 to 1024 bins the parallel time stays flat at a
+fixed thread limit ($\pm5$\%). The counting is data-parallel. Each
+thread works on its private bins array, so a wider histogram adds no
+contention and no work. The sequential reference moves a few percent
+with the granularity (the counts array grows past a cache line at
+large bin counts), but the parallel picture is flat. Granularity only
+matters through the worker rule. Section~\ref{sec:scaling} shows what
+the right rule is.
 
 \section{When to run in parallel: the rule}
 \label{sec:rule}
 
 The sequential path and the parallel path cross at an input size that
-is a property of the machine, not of the data: for small inputs the
-fixed oneTBB start-up cost dominates, for large ones the parallel
-speed-up wins. Figure~\ref{fig:crossover} measures that crossover with
-the same worker count on both machines (four workers, four bins,
-uniform distribution); tables~\ref{tab:laptop-crossover}
+depends on the machine, not on the data. For small inputs the oneTBB
+start-up cost wins. For large ones the parallel speed-up wins.
+Figure~\ref{fig:crossover} measures that crossover with the same
+worker count on both machines (four workers, four bins, uniform
+distribution). Tables~\ref{tab:laptop-crossover}
 and~\ref{tab:epyc-crossover} hold the numbers.
 
 \begin{figure}[h]
@@ -395,22 +421,22 @@ count, as the input size grows.}
 \end{figure}
 
 The crossover sits at about $1.5\cdot10^5$ numbers on the laptop and
-about $4\cdot10^5$ on the server: the start-up cost of the parallel
-path is $0.24$\,ms there and $1.2$\,ms here, while the sequential
-slope is $3.3$ and $4.8$\,ms per million numbers. The crossover is
-roughly constant across worker counts (the fixed cost barely grows
-with the workers while the sequential slope does not depend on them at
-all), so the rule is a plain constant and not a per-worker figure:
+about $4\cdot10^5$ on the server. The start-up cost of the parallel
+path is $0.24$\,ms there and $1.2$\,ms here. The sequential slope is
+$3.3$ and $4.8$\,ms per million numbers. The crossover is roughly the
+same for any worker count: the fixed cost barely grows with the
+workers, and the sequential slope does not depend on them at all. So
+the rule is a plain constant, not a per-worker number:
 
-\begin{lstlisting}
+\begin{Verbatim}
 constexpr long long PARALLEL_FROM = 200000;
-\end{lstlisting}
+\end{Verbatim}
 
-$2\cdot10^5$ sits inside the measured band, where either choice
-differs by at most half a millisecond. Table~\ref{tab:rule} validates
-the rule on both machines: the chosen path flips exactly at the
-threshold and every choice is the faster one or within the crossover
-band's half-millisecond margin.
+$2\cdot10^5$ sits inside the measured band. There either choice
+differs by half a millisecond at most. Table~\ref{tab:rule} checks the
+rule on both machines: the chosen path flips exactly at the threshold,
+and every choice is the faster one, or inside the half-millisecond
+band.
 
 \begin{table}[h]
 \centering\footnotesize
@@ -419,17 +445,17 @@ band's half-millisecond margin.
 \label{tab:rule}
 \end{table}
 
-\section{Scaling with cores: the refuted and the proved hypothesis}
+\section{Scaling with cores: testing the hypothesis}
 \label{sec:scaling}
 
 The original hypothesis puts the sweet spot where the number of bins,
 the thread limit and the number of physical cores all match. The
-192-core server can test that in a way the laptop cannot:
-figure~\ref{fig:scaling} sweeps the thread limit over three orders of
-magnitude for three granularities at ten million numbers
-(table~\ref{tab:epyc-10M} holds the full matrix, including the
-\texttt{auto} column; table~\ref{tab:epyc-100M} adds a one hundred
-million run).
+192-core server can test that the way the laptop cannot.
+Figure~\ref{fig:scaling} sweeps the thread limit over three orders of
+magnitude for three bin counts at ten million numbers.
+Table~\ref{tab:epyc-10M} holds the full matrix, including the
+\texttt{auto} column. Table~\ref{tab:epyc-100M} adds a one hundred
+million run.
 
 \begin{figure*}[h]
 \centering
@@ -456,92 +482,131 @@ $2\times$ oversubscription.}
 \label{fig:scaling}
 \end{figure*}
 
-\textbf{The original hypothesis is refuted, twice over.} First, the
-bins are not the unit of parallel work: with 4 bins, 32 workers are
-$3.6\times$ faster than 4 workers ($3.83$ against $13.80$\,ms), so
-matching threads to bins throws away most of the machine --- the
-counting is parallel over the data into private state, and workers
-beyond the bin count are free. Second, matching the whole machine
-overshoots: at the full 192 cores, and at $2\times$ oversubscription
-(384 threads), every bin count is $5$--$10$\% slower than at 32--64
-workers, because with ten million numbers 32 workers means chunks of
-$2.5$\,MB per thread, about the per-core cache of the EPYC cores, and
-beyond that the extra workers only add coordination on a
-memory-bandwidth-bound loop. The laptop agrees in miniature: all
-eight logical threads ($9.6$\,ms) beat the four physical ones
-($10.0$\,ms).
+\textbf{The original hypothesis is wrong, twice.} First, the bins are
+not the unit of parallel work. With 4 bins, 32 workers are $3.6$ times
+faster than 4 workers ($3.83$ against $13.80$\,ms). Matching the
+threads to the bins throws away most of the machine. The counting is
+parallel over the data into private state, so workers beyond the bin
+count are free. Second, matching the whole machine is too much. At the
+full 192 cores, and at $2\times$ oversubscription (384 threads), every
+bin count is $5$--$10$\% slower than at 32--64 workers. With ten
+million numbers, 32 workers means chunks of $2.5$\,MB per thread,
+about the per-core cache of the EPYC cores. Past that, the extra
+workers only add coordination on a memory-bound loop. The laptop
+agrees in small: all eight logical threads ($9.6$\,ms) beat the four
+physical ones ($10.0$\,ms).
 
 \textbf{The proved hypothesis: the sweet spot follows the memory
-system.} The worker count that the measurements support is the one
-that gives each worker a cache-sized chunk:
+system.} The worker count the measurements support is the one that
+gives each worker a chunk that fits its cache:
 
-\begin{lstlisting}
-constexpr long long CHUNK       = 262144; // ~2 MiB of int64
+\begin{Verbatim}
+constexpr long long CHUNK = 262144; // ~2 MiB
 constexpr long long MIN_WORKERS = 4;
-workers = min(cores, max(MIN_WORKERS, ceil(n / CHUNK)));
-\end{lstlisting}
+workers = min(cores, max(4, ceil(n / CHUNK)));
+\end{Verbatim}
 
-Table~\ref{tab:epyc-10M} shows what it buys in the \texttt{auto}
-column: the rule picks $39$ workers at ten million numbers ($2.5$\,MB
-chunks) and lands at $3.6$--$3.9$\,ms for \emph{every} bin count,
-matching or beating the best explicit thread limit of each row (the
-best explicit cells are $3.83$--$4.07$\,ms at 32 workers). Where the
-previous matching-based rule would pick 4 workers with 4 bins ---
-$13.80$\,ms in this same table, $3.6\times$ off --- the new rule is
-the fastest configuration measured. On the laptop the rule picks the
-eight logical threads for ten million numbers ($9.46$\,ms), the
-measured optimum.
-The sequential rule of \S\ref{sec:rule} and this worker rule together
-mean the program needs no tuning: \texttt{-{}-threads} remains as the
-manual override, and every measured \texttt{auto} choice is the
-fastest configuration or within $1$\% of it.
+Table~\ref{tab:epyc-10M} shows what this buys in the \texttt{auto}
+column. The rule picks $39$ workers at ten million numbers ($2.5$\,MB
+chunks). It lands at $3.6$--$3.9$\,ms for every bin count. That
+matches or beats the best manual thread limit of each row (the best
+manual cells are $3.83$--$4.07$\,ms at 32 workers). The old matching
+rule would pick 4 workers with 4 bins: $13.80$\,ms in the same table,
+$3.6$ times off. The new rule is the fastest configuration we
+measured. On the laptop the rule picks the eight logical threads for
+ten million numbers ($9.46$\,ms), the measured optimum. The size rule
+of section~\ref{sec:rule} and this worker rule together mean the
+program needs no tuning. \texttt{-{}-threads} stays as the manual
+override. Every measured \texttt{auto} choice is the fastest
+configuration, or within $1$\% of it.
+
+The numbers line up with the hardware. With ten million numbers, the
+sweet-spot band of 32 to 64 workers means chunks of $1.25$ to
+$2.5$\,MiB per worker: the range that starts at the per-core L2 of
+each machine ($1.25$\,MiB on the laptop, $1$\,MiB on the server) and
+reaches into the L3 domains. The \texttt{CHUNK} constant, $2$\,MiB per
+worker, sits inside that band, and that is why the same constant works
+on both machines. The sequential slope has a hardware reading too:
+$3.3$ and $4.8$\,ms per million numbers is how fast one core can
+stream the array from memory, twice per run (the min and max pass,
+then the counting pass).
 
 \section{Conclusions}
 
 \begin{enumerate}
-\item The input distribution does not affect performance: thread-local
-bins remove contention by construction, so uniform and skewed-90
-inputs cost the same within a few percent at every configuration
-tested.
-\item The histogram granularity does not limit parallelism either:
-four to 1024 bins behave identically at a fixed thread limit.
+\item The input distribution does not change the performance.
+Thread-local bins remove contention by design, so uniform and
+skewed-90 inputs cost the same within a few percent at every
+configuration we tested.
+\item The histogram granularity does not limit the parallelism either.
+Four to 1024 bins behave the same at a fixed thread limit.
 \item Parallelism pays from about $2\cdot10^5$ numbers on both
-machines; the implemented size rule chooses the faster path at every
+machines. The size rule we implemented picks the faster path at every
 measured size.
 \item The sweet spot is set by the memory system, not by the bin count
 or the core count: 32--64 workers on the 192-core server (about
-$13\times$ over sequential), all logical threads on the laptop. The
-proved hypothesis --- a chunk of about $2$\,MiB per worker, capped by
-the cores --- is implemented as the worker rule and matches or beats
-the best explicit configuration at every measured point (within $1$\%
-where it does not), where the original matching hypothesis was up to
-$3.6\times$ off.
+$13$ times over sequential), all logical threads on the laptop. The
+proved hypothesis (a chunk of about $2$\,MiB per worker, capped by the
+cores) is implemented as the worker rule. It matches or beats the best
+manual configuration at every measured point (within $1$\% where it
+does not). The first matching idea was up to $3.6$ times off.
 \end{enumerate}
 
-Future work: let the program calibrate the crossover at start-up (a
+Future work: the program could measure the crossover at start-up (a
 small sequential-parallel probe would adapt the threshold and the
-chunk to whatever machine it runs on), and check whether the chunk
-should track the private cache of the specific CPU
-(\texttt{getconf\ -a} level queries or CPUID leaves) instead of the
-fixed $262144$ the two test machines agree on.
+chunk to any machine). It could also read the real private cache size
+of the CPU (with \texttt{getconf\ -a} queries or CPUID leaves)
+instead of the fixed $262144$ that both test machines agree on.
+
+\section*{AI usage}
+
+The practice was developed with AI help from start to end, under the
+direction, review and curation of the first author. The agents produce
+code, measurements and drafts. The first author checks, edits and
+commits (no agent commits). Every prompt and its result is logged in
+\texttt{PROMPT.md}.
+
+\begin{itemize}
+\item Gemini (web): assignment PDF to markdown, before the coding
+      agents entered.
+\item GLM-5.3-Flash (OpenCode): interactions 1--16: the sequential
+      reference, the input generator, the parallel implementation, the
+      measurement tools, the cluster builds, the runtime rules, the
+      refutation of the first hypothesis and the drafting of this
+      paper.
+\item OpenCode: the agent harness (planning and build sessions, remote
+      experiment runs over ssh and slurm).
+\end{itemize}
 
 \appendix
+
+\onecolumn
 
 \section{Commands}
 \label{sec:commands}
 
 Every measurement in this paper comes from \texttt{cumhis-sweep} runs
-like the ones below. The tooling is in the repository; the CSVs of
+like the ones below. The tools live in the repository. The CSVs of
 every figure are kept in \texttt{paper/data/}.
+
+\subsection{Generate data and run}
+
+\begin{Verbatim}
+./cumhis-gen --amount 1000000 --seed 42 > data.csv
+./cumhis-parallel --file data.csv --bins 8
+# 124993,249479,375008,499832,624732,750469,875350,1000000
+# cumhis-parallel: 1000000 numbers, 8 bins, parallel,
+# 4 threads (auto), 1.6804 ms
+\end{Verbatim}
 
 \subsection{Laptop}
 
-\begin{lstlisting}
+\begin{Verbatim}
 ./cumhis-build
 # crossover sweep: sequential vs parallel per input size
-./cumhis-sweep --label laptop \
+./cumhis-sweep --label laptop --bins 4 --threads 1,4 \
+    --distributions uniform --repeats 3 \
     --sizes 1000,10000,100000,200000,300000,500000,700000,1000000,2000000,10000000 \
-    --bins 4 --threads 1,4 --distributions uniform --repeats 3 \
     > paper/data/laptop-crossover.csv
 # distribution and granularity matrix
 ./cumhis-sweep --label laptop --sizes 10000000 \
@@ -549,34 +614,30 @@ every figure are kept in \texttt{paper/data/}.
     --bins 4,8,16,64,192,1024 --threads 1,2,4,8,auto --repeats 3 \
     > paper/data/laptop-distribution.csv
 # the runtime rules at work (validation)
-./cumhis-sweep --label laptop --sizes 1000,10000,100000,200000,1000000 \
+./cumhis-sweep --label laptop \
+    --sizes 1000,10000,100000,200000,1000000 \
     --bins 4 --threads auto --distributions uniform --repeats 3 \
     > paper/data/laptop-rule.csv
-\end{lstlisting}
+\end{Verbatim}
 
-\subsection{Server (192 cores)}
+\subsection{Server}
 
 The cluster build is native (the container toolchain targets a newer
-glibc than the cluster has) with the Intel compiler, and the module
-system is not available in job shells, so the oneAPI install is used
-directly:
+glibc than the cluster has) with the Intel compiler. Build with:
 
-\begin{lstlisting}
-ssh bsai000005@ssh.talaia.uib.cat
-sinfo -a
-srun --account=bsai_bsai_cpu --qos=normal --cpus-per-task=192 \
-     --exclusive --nodelist=cn2024 bash -l ~/sac-cumhis/epyc-batch3.sh
-\end{lstlisting}
-
-with the batch script compiling and running the three sweeps:
-
-\begin{lstlisting}
-ONEAPI=/opt/intel/oneapi
-export PATH="$ONEAPI/compiler/2024.0/bin:$PATH"
-export LD_LIBRARY_PATH="$ONEAPI/compiler/2024.0/lib:$LD_LIBRARY_PATH"
+\begin{Verbatim}
 ./cumhis-build --intel
-python3 cumhis-sweep --label epyc --sizes 1000,...,10000000 \
-    --bins 4 --threads 1,4 --distributions uniform --repeats 3 \
+\end{Verbatim}
+
+The comments in \texttt{cumhis-build} explain the glibc rule and how
+the oneTBB library and headers are found. Then run the same sweeps
+with the label of the machine, on an exclusive allocation of a node,
+so the measurements are not disturbed:
+
+\begin{Verbatim}
+python3 cumhis-sweep --label epyc --bins 4 --threads 1,4 \
+    --distributions uniform --repeats 3 \
+    --sizes 1000,10000,100000,200000,300000,500000,700000,1000000,2000000,10000000 \
     > epyc-crossover.csv
 python3 cumhis-sweep --label epyc --sizes 10000000 \
     --distributions uniform --bins 4,8,16,64,192,1024 \
@@ -585,82 +646,66 @@ python3 cumhis-sweep --label epyc --sizes 10000000 \
 python3 cumhis-sweep --label epyc --sizes 100000000 \
     --distributions uniform --bins 4,192 \
     --threads 1,16,64,192 --repeats 3 > epyc-100M.csv
-python3 cumhis-sweep --label epyc --sizes 1000,10000,100000,200000,500000,1000000,10000000 \
+python3 cumhis-sweep --label epyc \
+    --sizes 1000,10000,100000,200000,500000,1000000,10000000 \
     --bins 4 --threads auto --distributions uniform --repeats 3 \
     > epyc-rule.csv
-\end{lstlisting}
+\end{Verbatim}
 
-The CSVs are then copied back with \texttt{scp} into
-\texttt{paper/data/}.
+The CSVs are then copied back into \texttt{paper/data/}.
+
+\twocolumn[
+  \begin{center}
+    \footnotesize
+    \input{data/table-epyc-10M.tex}
+    \captionof{table}{EPYC server, ten million numbers, uniform (ms).
+    The value in parentheses is the worker limit the auto rules
+    picked.}
+    \label{tab:epyc-10M}
+  \end{center}
+  \vspace{1em}
+]
 
 \section{Data tables}
 \label{sec:tables}
 
-Every CSV behind this paper is kept in \texttt{paper/data/}; the
+Every CSV behind this paper is kept in \texttt{paper/data/}. The
 tables below are generated from those CSVs by \texttt{make-tables.py},
-so no number is transcribed by hand.
+so no number is copied by hand.
 
-\begin{table}[h]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \input{data/table-laptop-uniform.tex}
 \caption{Laptop, ten million numbers, uniform (ms).}
 \label{tab:laptop-uniform}
 \end{table}
 
-\begin{table}[h]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \input{data/table-laptop-skewed.tex}
 \caption{Laptop, ten million numbers, skewed-90 (ms).}
 \label{tab:laptop-skewed}
 \end{table}
 
-\begin{table}[h]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \input{data/table-laptop-crossover.tex}
 \caption{Laptop crossover: sequential against parallel (4 workers).}
 \label{tab:laptop-crossover}
 \end{table}
 
-\begin{table}[h]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \input{data/table-epyc-crossover.tex}
 \caption{Server crossover: sequential against parallel (4 workers).}
 \label{tab:epyc-crossover}
 \end{table}
 
-\begin{table*}[h]
-\centering\footnotesize
-\input{data/table-epyc-10M.tex}
-\caption{EPYC server, ten million numbers, uniform (ms). The value in
-parentheses is the worker limit the auto rules picked.}
-\label{tab:epyc-10M}
-\end{table*}
-
-\begin{table}[h]
+\begin{table}[H]
 \centering\small
 \input{data/table-epyc-100M.tex}
 \caption{EPYC server, one hundred million numbers, uniform (ms).}
 \label{tab:epyc-100M}
 \end{table}
-
-\section*{AI usage}
-
-The practice was developed AI-assisted end to end under the direction,
-review and curation of the first author: the agents produce code,
-measurements and drafts, the first author checks, edits and commits
-(none of the agents commits). Every prompt and its consequences are
-logged in \texttt{PROMPT.md}.
-
-\begin{itemize}
-\item Gemini (web): assignment PDF to markdown, before the coding
-      agents entered the scene.
-\item GLM-5.3-Flash (OpenCode): interactions 1--13: the sequential
-      reference, the input generator, the parallel implementation, the
-      measurement tooling, the cluster builds, the runtime rules, the
-      refutation of the first hypothesis and the drafting of this
-      paper.
-\item OpenCode: the agent harness (planning and build sessions, remote
-      experiment runs over ssh/slurm).
-\end{itemize}
 
 \end{document}
