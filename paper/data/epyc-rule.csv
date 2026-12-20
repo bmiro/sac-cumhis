@@ -1,8 +1,8 @@
 label,size,distribution,bins,threads,effective,tag,ms
-epyc,1000,uniform,4,auto,1,sequential,0.00622
-epyc,10000,uniform,4,auto,1,sequential,0.04948
-epyc,100000,uniform,4,auto,1,sequential,0.490432
-epyc,200000,uniform,4,auto,4,parallel,1.19129
-epyc,500000,uniform,4,auto,4,parallel,1.62106
-epyc,1000000,uniform,4,auto,4,parallel,2.37458
-epyc,10000000,uniform,4,auto,4,parallel,13.7981
+epyc,1000,uniform,4,auto,1,sequential,0.00608
+epyc,10000,uniform,4,auto,1,sequential,0.05018
+epyc,100000,uniform,4,auto,1,sequential,0.491772
+epyc,200000,uniform,4,auto,4,parallel,1.20876
+epyc,500000,uniform,4,auto,4,parallel,1.62036
+epyc,1000000,uniform,4,auto,4,parallel,2.30927
+epyc,10000000,uniform,4,auto,39,parallel,3.69785

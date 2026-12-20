@@ -144,6 +144,11 @@ for d in ("uniform", "skewed-90"):
     fig(f"fig-distribution-{d}.dat",
         pick(dist, size=10000000, bins=4, distribution=d, threads="!auto"),
         "effective", "ms")
+(HERE / "data" / "table-distribution-slice.tex").write_text(
+    matrix(pick(dist, size=10000000, bins=4, threads="!auto"),
+           "distribution", "threads", ["uniform", "skewed-90"],
+           ["1", "2", "4", "8"],
+           r"\textbf{distribution} / \textbf{threads}"))
 for t, tag in (("1", "seq"), ("4", "t4"), ("8", "t8")):
     fig(f"fig-gran-laptop-{tag}.dat",
         pick(dist, size=10000000, distribution="uniform", threads=t),

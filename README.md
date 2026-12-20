@@ -234,7 +234,7 @@ the laptop with its 8 threads, the server up to its 192.
         --bins 4,8,16,64,192,1024 --threads 1,2,4,8,auto \
         > laptop-uniform.csv
 
-    # server: 2x AMD EPYC 9655, 192 cores / 384 logical threads, 768GB RAM.
+    # server: 2x AMD EPYC 9655, 192 cores with SMT disabled, 768GB RAM.
     # Build on the cluster with the Intel compiler (the container
     # toolchain targets a newer glibc than the cluster has):
     module load intel/2024.0.0 tbb/2022.0
@@ -308,24 +308,26 @@ Documented within the code. The short version:
   own copy, the copies are combined once at the end and then the
   cumulative runs. No shared counter means no contention and no false
   sharing, so a skewed input costs the same as a uniform one.
-- The default thread limit is auto: min(bins, cores) workers. The
-  timing line marks the choice (`4 threads (auto)`) and --threads N
-  stays the manual ground truth; cumhis-sweep records both (requested
-  and effective) so the charts can confirm or refute the rule on any
-  machine. The measurements did refute the strong form: workers beyond
-  the bins help a lot when the histogram is coarse.
+- The default worker rule is auto and follows the memory system
+  (the proved hypothesis): min(cores, max(4, ceil(n/CHUNK))) workers,
+  with CHUNK = 262144 numbers (~2 MiB of int64, the per-core cache
+  scale). The first hypothesis — matching bins, threads and physical
+  cores — was refuted by the measurements: workers beyond the bins
+  help (up to 3.3x on a coarse histogram, they are free: the counting
+  is data-parallel over private state) and matching all physical cores
+  overshoots (192 workers are 5-10% slower than 32-64 on the EPYC).
+  The timing line marks the choice (`8 threads (auto)`) and --threads
+  N stays the manual ground truth.
 - A second runtime rule decides sequential versus parallel by input
   size: below 200000 numbers (the crossover measured on both test
   machines) the auto mode runs the sequential path, above it the
-  parallel one with min(bins, cores) workers.
+  parallel one with the worker rule above.
 - `--threads 1` still runs the sequential path as the in-binary
   baseline.
-- The practice is written up in `paper/` (LaTeX sources, data and
-  tables): the hypothesis that matching bins, threads and physical
-  cores is the sweet spot, the four measurement axes, and the verdict —
-  matching is within 10% of the sweet spot when the histogram is at
-  least as fine as the machine, and up to 3.3x away from it when it is
-  not; the sweet spot follows the memory system, not the bin count.
+- The practice is written up in `paper/` (two-column LaTeX, data and
+  tables): the refuted hypothesis, the proved one — the sweet spot
+  follows the memory system, not the bin count — and the four
+  measurement axes with their charts.
 - Compilation in docker (`mfisherman/onetbb`) instead of installing the
   toolchain on the host: the image builds both binaries (oneTBB lives
   at /opt/onetbb inside it) and the host only needs libtbb12 at

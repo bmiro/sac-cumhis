@@ -517,6 +517,25 @@ Decisions:
   battery green, and both paths (auto and --threads 1) smoke-tested on
   the example. The cluster rerun validates the 2022.0 side.
 
+## Interaction 11 - what gets committed
+
+> "I see on the repo the file libttb.so.12 is it needed to be
+> commited?"
+
+Decisions:
+
+- **No.** libtbb.so.12 is a per-machine build artifact: cumhis-build
+  regenerates it in every mode, and the right copy depends on the
+  machine that built it (the image's oneTBB 2021.19 on glibc-2.39
+  hosts, the cluster module's 2022.0 on talaia). Committing it would
+  hand a wrong-libc runtime to whoever clones next and silently
+  resurrect the GLIBC_2.38 failure; the binaries it serves are not
+  committed either, for the same glibc rule.
+- A .gitignore keeps the status clean instead: the two binaries, the
+  bundled runtime and the editor swap files. Everything else (the
+  experiment CSVs, the paper) stays visible, to be curated and
+  committed like any other content.
+
 ## Interaction 12 - the paper
 
 > (the original prompt of this interaction is kept verbatim in the
@@ -630,23 +649,60 @@ Decisions taken while implementing the above:
 - **README** updated with the two runtime rules and the paper pointer.
 - Nothing committed, as always.
 
-## Interaction 11 - what gets committed
+## Interaction 13 - the refuted and the proved hypothesis
 
-> "I see on the repo the file libttb.so.12 is it needed to be
-> commited?"
+> "I want to make explicitat that the hypotesys was wrong and why.
+> Formuling the new hypotesys that has been proved and give a better
+> numeber of threads auto value formula." (plus: "Also I want the paper
+> to be in two column format")
 
 Decisions:
 
-- **No.** libtbb.so.12 is a per-machine build artifact: cumhis-build
-  regenerates it in every mode, and the right copy depends on the
-  machine that built it (the image's oneTBB 2021.19 on glibc-2.39
-  hosts, the cluster module's 2022.0 on talaia). Committing it would
-  hand a wrong-libc runtime to whoever clones next and silently
-  resurrect the GLIBC_2.38 failure; the binaries it serves are not
-  committed either, for the same glibc rule.
-- A .gitignore keeps the status clean instead: the two binaries, the
-  bundled runtime and the editor swap files. Everything else (the
-  experiment CSVs, the paper) stays visible, to be curated and
-  committed like any other content.
+- **The original hypothesis is made explicit as refuted, twice over**,
+  in the paper's introduction, section 9 and conclusions: (a) the bins
+  are not the unit of parallel work — with 4 bins, 32 workers are
+  3.3x faster than 4 workers (4.29 against 14.18 ms on the server),
+  because the counting is parallel over the data into per-thread
+  private state and workers beyond the bin count are free; (b)
+  matching the physical cores overshoots — 192 and 384 threads are
+  5-10% slower than 32-64 workers, because with ten million numbers
+  32 workers means chunks of about 2.5MB per thread (the per-core
+  cache scale) and beyond that the extra workers only add coordination
+  on a memory-bound loop. The laptop agrees in miniature: all eight
+  logical threads (9.4-9.6 ms) beat the four physical ones
+  (10.0-10.3 ms).
+- **The proved hypothesis**: the sweet-spot worker count is set by the
+  memory system — each worker should own a chunk of about 2 MiB, capped
+  by the core count; the bin count never limits parallelism (4 to 1024
+  bins indistinguishable); skewed inputs behave like uniform ones; and
+  parallelism pays from about 2e5 numbers on.
+- **The new auto formula**, implemented in cumhis-parallel:
+  workers = min(cores, max(4, ceil(n / CHUNK))) with CHUNK = 262144
+  numbers (~2 MiB of int64) and a floor of 4 (the measured optimum from
+  the crossover up to a million numbers on both machines). The bins
+  disappear from the worker rule — that is the new hypothesis,
+  implemented. Validated: on the laptop the rule picks the 8 logical
+  threads for ten million numbers (9.46 ms, the measured optimum, where
+  the old rule picked 4); the server rerun lands in the auto column of
+  the 10M matrix (4 bins: 39 workers instead of 4, expected within
+  ~10% of the best cell instead of 3.3x off).
+- **The paper is now two-column** (10pt article): paired-panel figures
+  split into single-column figures, the scaling figure and the wide
+  annex tables span both columns (figure*/table*), and the distribution
+  slice table is generated too (table-distribution-slice.tex), so the
+  section-6 numbers are no longer hand-written either.
+- Re-measured what the rule touches: the laptop matrix and rule
+  validation (fresh), and the server's 10M matrix, 100M run (now with
+  repeats=3 to firm up the earlier single-shot numbers) and rule
+  validation, all through the same ssh/srun module-free flow.
+- **Topology correction** (the user's catch, verified with
+  \texttt{lscpu} inside a srun allocation on cn2024): the server runs
+  192 cores with SMT disabled — 192 threads, not 384. The 384-thread
+  column stays as a real measurement of $2\times$ oversubscription,
+  the paper's wording was fixed (methodology table, figure caption and
+  the refutation paragraph), and the README's server note too. The
+  refutation gets cleaner with this: the 192-thread point is exactly
+  "the full machine", and it still loses 5-10% to 32-64 workers.
+- Nothing committed, as always.
 
 

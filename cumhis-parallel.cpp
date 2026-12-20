@@ -18,12 +18,12 @@
 //     ./cumhis-parallel [--file input.csv] [--bins 4] [--threads N]
 //
 // --threads N caps the workers (oneapi::tbb::global_control); --threads
-// 0 (the default) is auto: the runtime rule below decides sequential
-// versus parallel by input size and, when parallel, uses
-// min(bins, cores) workers. --threads 1 forces the plain sequential
-// path, the same algorithm as cumhis-simple, as the in-binary
-// baseline. The stderr line says what ran and how many workers were
-// allowed: "4 threads (auto)" marks the auto choice.
+// 0 (the default) is auto: the runtime rules decide sequential versus
+// parallel by input size and, when parallel, use
+// min(cores, max(4, ceil(n/CHUNK))) workers. --threads 1 forces the
+// plain sequential path, the same algorithm as cumhis-simple, as the
+// in-binary baseline. The stderr line says what ran and how many
+// workers were allowed: "8 threads (auto)" marks the auto choice.
 
 #include <algorithm>
 #include <cctype>
@@ -93,6 +93,17 @@ struct Options {
 // (~1.5e5 laptop, ~4e5 EPYC, four workers each; see the comment at the
 // decision site below).
 constexpr long long PARALLEL_FROM = 200000;
+
+// The worker rule's constants (the proved hypothesis, paper section 9):
+// the sweet spot is set by the memory system, so each worker owns a
+// chunk of about CHUNK numbers (~2 MiB of int64, the per-core cache
+// scale measured on the EPYC server), with a floor of MIN_WORKERS (the
+// measured optimum from the crossover up to a million numbers on both
+// machines) and a cap at the cores. The bin count does not limit
+// parallelism: the bins are private state, workers beyond them are
+// free.
+constexpr long long CHUNK = 262144;
+constexpr long long MIN_WORKERS = 4;
 
 static Options parse_options(int argc, char **argv)
 {
@@ -167,11 +178,10 @@ int main(int argc, char **argv)
         const bool sequential = options.threads == 1 ||
             (options.threads == 0 && n < PARALLEL_FROM);
 
-        // The thread limit: an explicit --threads N wins; the default
-        // (0) is auto, min(bins, cores) — the hypothesis under test.
-        // (Whether more workers than bins pay or not is what the
-        // sweep on the machines measures; --threads N is the ground
-        // truth to compare the auto choice against.)
+        // The worker rule: an explicit --threads N wins; the default
+        // (0) is auto, min(cores, max(MIN_WORKERS, ceil(n / CHUNK))) —
+        // the proved hypothesis: the workers follow the memory system,
+        // not the bin count.
         std::unique_ptr<oneapi::tbb::global_control> control;
         long long limit = 0;
         bool automatic = false;
@@ -179,9 +189,13 @@ int main(int argc, char **argv)
             if (options.threads > 0) {
                 limit = options.threads;
             } else {
-                limit = std::min(options.bins,
-                                 static_cast<long long>(
-                                     oneapi::tbb::info::default_concurrency()));
+                long long workers = (n + CHUNK - 1) / CHUNK;
+                if (workers < MIN_WORKERS)
+                    workers = MIN_WORKERS;
+                limit = std::min(
+                    static_cast<long long>(
+                        oneapi::tbb::info::default_concurrency()),
+                    workers);
                 automatic = true;
             }
             control = std::make_unique<oneapi::tbb::global_control>(
