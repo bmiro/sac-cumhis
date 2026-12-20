@@ -4,6 +4,10 @@ This file keeps the prompt of the assignment plus the interactions that
 shaped the implementation. The idea: with this file, an empty repository
 and an AI coding agent, more or less the same implementation comes out.
 
+## Guides
+
+- Never commit, I'll commit when the code has been checked.
+
 ## Interaction 1 - Parameteres and problem
 
 This is an assigment for the subject "Sitemes Actuals de Computació"

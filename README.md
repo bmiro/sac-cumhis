@@ -50,6 +50,8 @@ Include the repository url in the "Task/Auladigital".
 
 The prompts used can be found in `PROMPT.md`.
 
+AI never commits on this repo, just produces or modifices code. I check the code, curate and commit.
+
 ### Models & tools
 
 - Gemini-Heli (web): Transform assignment pdf into markdown
