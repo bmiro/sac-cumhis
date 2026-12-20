@@ -1,15 +1,22 @@
 #!/bin/sh
-# cumhis-build: compile cumhis-simple inside the lab docker image, so the
-# toolchain (g++ and, for the parallel version later, oneTBB at
+# cumhis-build: compile the cumhis binaries inside the lab docker image,
+# so the toolchain (g++ and, for the parallel version, oneTBB at
 # /opt/onetbb) does not need to be installed on the host.
 #
-# The binary is left in the repository and runs natively.
+# The binaries are left in the repository and run natively. cumhis-simple
+# has no dependencies; cumhis-parallel needs libtbb12 on the host
+# (Debian: apt install libtbb12) or it can be run inside the same image.
 
 set -e
 
 IMAGE=mfisherman/onetbb
+CXXFLAGS="-O2 -std=c++17 -Wall -Wextra"
 
 docker image inspect "$IMAGE" > /dev/null 2>&1 || docker pull "$IMAGE"
 
-docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/project -w /project "$IMAGE" \
-    g++ -O2 -std=c++17 -Wall -Wextra -o cumhis-simple cumhis-simple.cpp
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD":/project -w /project "$IMAGE" sh -c "
+    set -e
+    g++ $CXXFLAGS cumhis-simple.cpp -o cumhis-simple
+    g++ $CXXFLAGS cumhis-parallel.cpp -o cumhis-parallel \
+        -I/opt/onetbb/include -L/opt/onetbb/lib -ltbb
+"

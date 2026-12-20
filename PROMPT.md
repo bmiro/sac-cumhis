@@ -142,4 +142,83 @@ Decisions taken while implementing the above:
   unknown argument, missing file, skewed-90 without --bins,
   --target-bin out of range, bins exceeding the range).
 
+## Interaction 2 - the parallel version
+
+> "Now I would like a performant oneTBB version that I can paralelize."
+>
+> "Name the file cumhis-parallel"
+
+Decisions:
+
+- The file is cumhis-parallel.cpp (binary cumhis-parallel). Same CLI,
+  output format and timed window as cumhis-simple so both are directly
+  comparable: diff the stdout, race the stderr timings.
+- The three passes of the reference become three oneTBB patterns:
+  parallel_reduce (min and max in one pass), parallel_for accumulating
+  into one bins array per thread via enumerable_thread_specific and
+  combined once at the end (no shared counter, no atomics, no false
+  sharing), and parallel_scan for the cumulative over the bins.
+- --threads: 0 (default) all cores, N caps the workers with
+  tbb::global_control, 1 runs the sequential path, the exact algorithm
+  of cumhis-simple, as the in-binary baseline. --threads 1 with
+  --atomics runs the atomic counters on one worker. The stderr line
+  tags what ran: sequential, parallel or atomic.
+- --atomics: global atomic counters, the naive parallelization, kept as
+  an optional variant (off by default) to measure what the input
+  distribution costs when every increment hits the same bin.
+- The automatic sequential/parallel selection (assignment goal) is
+  postponed to the next interaction, with its own measurement sweep.
+  Today's numbers already frame it: parallel costs ~0.2-0.3ms of oneTBB
+  pool setup on tiny inputs, still loses at 100k (0.44 vs 0.31ms) and
+  wins 2.5x at 1M (1.45 vs 3.66ms).
+- cumhis-build now compiles both binaries in one container run. The
+  parallel one links the image oneTBB and runs natively thanks to the
+  host libtbb12 (Debian 13 ships the same libtbb.so.12 ABI). Gotcha
+  documented: -ltbb must come after the source file, Debian links with
+  --as-needed and drops the library otherwise.
+- Measured (10M numbers, 4 bins, 8 cores, ms): thread-local bins,
+  uniform 33.3/17.5/10.2/9.6 (1/2/4/8 threads), skewed-90 identical
+  (35.1/18.8/10.3/9.8): the distribution does not matter for the
+  performant implementation because there is no shared counter. With
+  atomics the same inputs do 61.9/131.2/151.3/138.1 uniform and
+  61.6/155.2/170.7/178.7 skewed: more threads make it slower and the
+  skew makes it worse. 1000 bins spreads the atomic contention (42ms
+  at 8 threads) while the thread-local version stays at ~10ms.
+- Checked before delivery: the outputs of the parallel, atomic and
+  threads=1 paths match cumhis-simple exactly on the assignment
+  example, uniform and skewed 1M, negatives, 1 bin, 1000 bins and
+  single-value inputs; every error path errors properly (empty input,
+  bad token, bins < 1, threads < 0, unknown argument, missing file).
+
+## Interaction 3 - drop --atomics
+
+> "Drop all the --atomic it makes no sense, the point of doing paralel
+> is that each bin is counted saparetedly and at the end whe do the
+> cumulative"
+
+Decisions:
+
+- --atomics is gone: the flag, the global-atomic-counters branch, the
+  <atomic> include and the atomic tag. The stderr line tags just
+  sequential or parallel, and --atomics now errors as an unknown
+  argument.
+- The parallel story stays as the interaction puts it: every thread
+  counts separately into its own bins array, the thread-local arrays
+  are combined once at the end and then the cumulative runs. No shared
+  counter anywhere.
+- The distribution question is answered with the remaining
+  measurements alone: uniform and skewed-90 cost the same
+  (33.4/17.9/10.2/9.5 vs 33.4/17.5/10.3/9.8 ms at 1/2/4/8 threads, 10M
+  numbers, 4 bins) because there is nothing to contend on.
+- The README keeps no atomics anywhere: the scaling table has just the
+  two remaining rows plus the sequential reference. The measured
+  behaviour of the naive shared-counter variant (more threads make it
+  slower, the skew makes it worse) stays recorded in the interaction 2
+  log, as the rejected alternative it now is.
+- Rechecked before delivery: both binaries rebuilt, outputs of the
+  default and --threads 1 paths still identical to cumhis-simple on
+  the whole battery (example, uniform and skewed 1M, negatives, 1 bin,
+  1000 bins, single value), error paths intact, scaling table
+  re-measured fresh.
+
 

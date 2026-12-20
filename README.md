@@ -5,10 +5,10 @@
 ## Abstract
 
 Some play with oneTBB: compute the cumulative histogram of a vector of
-integers. This repository starts with the sequential reference
-(`cumhis-simple`) and the input generator (`cumhis-gen`); the parallel
-oneTBB version will be checked against them for correctness and
-performance.
+integers. The sequential reference (`cumhis-simple`) and the input
+generator (`cumhis-gen`) came first; `cumhis-parallel` is the oneTBB
+version, checked against the reference for correctness and measured
+against it for performance.
 
 
 
@@ -55,7 +55,9 @@ docker is needed on the host:
 
     ./cumhis-build
 
-The binary is left in the repository and runs natively.
+The binaries are left in the repository and run natively. cumhis-simple
+has no dependencies; cumhis-parallel needs libtbb12 on the host
+(`apt install libtbb12` on Debian) or can be run inside the same image.
 
 
 ## Usage
@@ -94,6 +96,46 @@ Interesting defaults: min 0, max 100000, amount 1000000, 4 bins,
 uniform distribution, and `--seed` for reproducible sequences.
 
 
+### The parallel version
+
+`cumhis-parallel` is the oneTBB implementation. Same input, same
+output, same timed window as `cumhis-simple`, so both can be compared
+directly: diff the stdout, race the stderr timings.
+
+    echo "0,1,1,4,5,9" | ./cumhis-parallel --bins 4
+    # 3,4,5,6
+
+Correctness is a diff of both outputs over the same inputs:
+
+    ./cumhis-gen --amount 10000000 --seed 5 > ten-million.csv
+    diff <(./cumhis-parallel --file ten-million.csv) \
+         <(./cumhis-simple --file ten-million.csv) && echo same
+    # same
+
+    ./cumhis-parallel --file ten-million.csv --bins 4
+    # 2499507,5000594,7500484,10000000
+    # cumhis-parallel: 10000000 numbers, 4 bins, parallel, 8 threads, 9.83664 ms
+
+`--threads` caps the workers (0, the default, uses all cores);
+`--threads 1` runs the sequential path, the same algorithm as
+cumhis-simple, as an in-binary baseline.
+
+Scaling of the parallel counting, 10M numbers, 4 bins, times in ms
+(sequential reference: 34.0 uniform, 33.4 skewed):
+
+|          | 1 thread | 2    | 4    | 8    |
+|----------|----------|------|------|------|
+| uniform  | 33.4     | 17.9 | 10.2 | 9.5  |
+| skewed-90 | 33.4    | 17.5 | 10.3 | 9.8  |
+
+Every thread counts separately into its own bins array and the copies
+are combined once at the end: there is no shared counter, so the
+skewed distribution costs the same as the uniform one (the answer to
+"how does the distribution of the input data affect performance") and
+parallelism pays up to the memory bandwidth, ~3.5x over the sequential
+reference.
+
+
 ## Design decisions
 
 Documented within the code. The short version:
@@ -112,9 +154,22 @@ Documented within the code. The short version:
 - cumhis-gen pins two values to min and max so the bins the program
   derives from the data are exactly the bins the generator used,
   whatever the amount.
+- The three sequential passes map to oneTBB patterns: parallel_reduce
+  (min and max, one pass for both), parallel_for (the counting) and
+  parallel_scan (the cumulative over the bins).
+- The parallel counting gives every thread its own bins array
+  (enumerable_thread_specific): each thread counts separately into its
+  own copy, the copies are combined once at the end and then the
+  cumulative runs. No shared counter means no contention and no false
+  sharing, so a skewed input costs the same as a uniform one.
+- `--threads 1` runs the sequential algorithm inside cumhis-parallel,
+  so the crossover where parallel starts to pay can be measured on the
+  same binary. Letting the program pick one of the two at runtime is
+  the next step (it needs its own sweep of measurements).
 - Compilation in docker (`mfisherman/onetbb`) instead of installing the
-  toolchain on the host: the same image will build the parallel oneTBB
-  version later (oneTBB lives at /opt/onetbb inside it).
+  toolchain on the host: the image builds both binaries (oneTBB lives
+  at /opt/onetbb inside it) and the host only needs libtbb12 at
+  runtime.
 
 
 ## AI usage
@@ -127,3 +182,5 @@ AI never commits on this repo, just produces or modifices code. I check the code
 
 - Gemini-Heli (web): Transform assignment pdf into markdown
 - GLM-5.3-Flash (opencode): Interaction 1: the sequential reference cumhis-simple.cpp, the generator cumhis-gen, the docker build cumhis-build and the README usage
+- GLM-5.3-Flash (opencode): Interaction 2: the oneTBB parallel version cumhis-parallel.cpp (reduce, for with thread-local bins, scan), the build update and the scaling table
+- GLM-5.3-Flash (opencode): Interaction 3: drop the --atomics variant and re-measure the scaling table without it
