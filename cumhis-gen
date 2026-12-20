@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+
+# cumhis-gen: generate a comma separated sequence of random integers for
+# the cumhis assignment.
+#
+# The numbers are printed on stdout, one line, exactly the format
+# cumhis-simple reads. Standard library only.
+#
+# Examples:
+#
+#     ./cumhis-gen | ./cumhis-simple
+#     ./cumhis-gen --amount 100000 --max 1000 | ./cumhis-simple --bins 8
+#     ./cumhis-gen --distribution skewed-90 --bins 4 | ./cumhis-simple
+#     ./cumhis-gen --distribution skewed-90 --bins 4 --target-bin 2 --seed 42
+
+import argparse
+import collections
+import random
+import sys
+
+
+def bin_range(bin_index, low, span, bins):
+    """ Integers owned by bin_index: every value v of the range that
+    satisfies (v - low) * bins // span == bin_index, the same arithmetic
+    cumhis-simple uses to place the values.
+    """
+
+    start = low + (bin_index * span + bins - 1) // bins
+    end = low + ((bin_index + 1) * span + bins - 1) // bins - 1
+
+    return start, end
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog='cumhis-gen',
+        description="Generate random integers (comma separated, stdout) "
+                    "for cumhis.")
+    parser.add_argument('--min', type=int, default=0,
+                        help="smallest value (default: 0)")
+    parser.add_argument('--max', type=int, default=100000,
+                        help="largest value (default: 100000)")
+    parser.add_argument('--amount', type=int, default=1000000,
+                        help="how many numbers to generate (default: 1000000)")
+    parser.add_argument('--distribution', default='uniform',
+                        choices=['uniform', 'skewed-90'],
+                        help="distribution of the values (default: uniform)")
+    parser.add_argument('--bins', type=int,
+                        help="number of bins, required by skewed-90 to know "
+                             "where the bins are")
+    parser.add_argument('--target-bin', type=int, default=0,
+                        help="bin that receives the 90%% with skewed-90 "
+                             "(default: 0)")
+    parser.add_argument('--seed', type=int,
+                        help="random seed, for reproducible sequences")
+    args = parser.parse_args()
+
+    if args.min > args.max:
+        parser.error("--min cannot be greater than --max")
+
+    if args.amount < 1:
+        parser.error("--amount must be at least 1")
+
+    rng = random.Random(args.seed)
+    low, high = args.min, args.max
+    span = high - low + 1
+
+    # Two values are pinned to min and max so the data range is exactly
+    # the requested one: cumhis-simple derives the bins from the data
+    # min and max, and this way the generator bins and the program bins
+    # stay the same even with small amounts.
+    values = [low, high] if args.amount >= 2 else []
+    remaining = args.amount - len(values)
+
+    if args.distribution == 'uniform':
+        values.extend(rng.choices(range(low, high + 1), k=remaining))
+    else:
+        if args.bins is None:
+            parser.error("--bins is required with --distribution skewed-90")
+        if args.bins > span:
+            parser.error("--bins cannot exceed the %d values of the "
+                         "min..max range" % span)
+        if not 0 <= args.target_bin < args.bins:
+            parser.error("--target-bin must be between 0 and bins - 1")
+
+        # Every value chooses its bin first: the target bin with 90%
+        # probability, uniformly among the other bins otherwise. Then
+        # the value itself is uniform among the integers owned by that
+        # bin, so the marginal distribution is exactly the one of the
+        # assignment.
+        weights = [0.9 if k == args.target_bin else 0.1 / (args.bins - 1)
+                   for k in range(args.bins)]
+        chosen = rng.choices(range(args.bins), weights=weights, k=remaining)
+        per_bin = collections.Counter(chosen)
+        for k in range(args.bins):
+            start, end = bin_range(k, low, span, args.bins)
+            values.extend(rng.choices(range(start, end + 1), k=per_bin[k]))
+
+    rng.shuffle(values)
+
+    sys.stdout.write(','.join(map(str, values)) + '\n')
+
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
