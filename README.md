@@ -58,7 +58,7 @@ follows the memory system, not the bin count. The sources and the data
 are in `paper/`. Rebuild it with:
 
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \
-        -v "$PWD/paper":/doc -w /doc texlive/texlive:latest \
+        -v "$PWD":/repo -w /repo/paper texlive/texlive:latest \
         latexmk -pdf -interaction=nonstopmode paper.tex
     cp paper/paper.pdf the-sweet-spot.pdf
 

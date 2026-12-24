@@ -864,3 +864,299 @@ Decisions:
   build is clean: 7 pages, 0 overfull boxes, 0 unresolved references.
   the-sweet-spot.pdf refreshed.
 - Nothing committed, as always.
+
+## Interaction 19 - the honest title, the warning and the source
+
+> "I want to lower the importance of the conclusion of the memory
+> system on the title and the abstract. I prefer staying on the path
+> that the original hypothesis was wrong and the data suggest that
+> maybe is about the memory system and need to be studied more. I
+> also want an annex with the source code of the simple
+> implementation and the parallel one. Within the section
+> implementation also write some pseudo-code summarizing the
+> algorithms. Also I want a warning before the abstract saying that
+> this is a vibed-paper. At the title I want it to be Finding the
+> sweet spot of Cumulative histograms with parallel programming. With
+> bold on the Cum and his." (plus the warning wording, verbatim)
+
+Decisions:
+
+- **New title**: Finding the sweet spot of **Cum**ulative **his**tograms
+  with parallel programming, with Cum and his in bold: the repo name
+  hiding inside the title, and no more memory-system claim on it.
+- **The vibe warning sits between the authors and the abstract**, in
+  the first author's own words (spelling fixed only): vibed paper,
+  made for fun and profit, not a single line written by them, a day
+  and a half of work, an experiment on how agents behave writing
+  papers, grade as you consider.
+- **The abstract stays at 75% and conceptual, but softer**: the
+  measurements point at the memory system, the best runs give each
+  worker a chunk about the size of its private cache, this looks like
+  the reason and it needs more study. No proved anything.
+- **The body follows**: section 9 now says What the data suggests
+  instead of The proved hypothesis, and both it and the conclusions
+  add that why the chunk matches the cache, and how the rule behaves
+  on other machines, needs more study. Every measurement stays.
+- **Pseudo-code**: two one-glance blocks in the implementation
+  section, one for the sequential three passes and one for the
+  parallel pipeline (reduce, thread-local counting, combine, scan).
+- **New annex C, Source code**: the complete cumhis-simple.cpp and
+  cumhis-parallel.cpp fed straight from the repository files with
+  \VerbatimInput (no transcription, always in sync), one per
+  subsection, with line numbers, on their own one-column pages. The
+  paper grows to 13 pages because of it. This also forced the paper
+  build to mount the repository root instead of only paper/ (the
+  annex reads ../cumhis-*.cpp); the README rebuild command was
+  updated to match.
+- Verified: 13 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 21 - the title, the hallucination hope and the source nostalgia
+
+> "Cut the title into two lines first: Finding the sweet spot of
+> Cumulative histograms and second with parallel programming using
+> Intel oneTBB." (plus: "Also add something like this on the first
+> warning message. Lets hope that all of this is not just based on an
+> hallucination." and "To the section C Source code add some sentence
+> like. We know you like seeing the source code, we used to like
+> writing it. Let's how IA does not take that from use even this has
+> been all AI generated.")
+
+Decisions:
+
+- **The title is two forced lines**: Finding the sweet spot of
+  **Cum**ulative **his**tograms / with parallel programming using
+  Intel oneTBB (the bold Cum and his stay).
+- **The vibe warning gains the hope**: ...writing papers. And let's
+  hope that all of this is not just based on a hallucination. (the
+  user's sentence, spelling fixed).
+- **Annex C gains the nostalgia**: We know you like seeing the source
+  code. We used to like writing it. Let's hope AI does not take that
+  from us, even if this has been all AI generated.
+- Verified: 13 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 20 - the hypothesis, honestly scoped in the introduction
+
+> "Lower a little the memory conclusion on the introduction. Saying
+> that the new hypothesis is but deeper checks need to be made. Also
+> say that this hypothesis is related of how the algorithm has been
+> implemented. Not all implementations will behave like this."
+
+Decisions:
+
+- The introduction lead-in no longer says the data "does support" the
+  hypothesis: it says the measurements "hint at where the new sweet
+  spot is", and the paper states, tests and implements that
+  hypothesis.
+- Right below the hypothesis quote there are now **two honest notes**:
+  first, the hypothesis needs deeper checks (it comes from two
+  machines and a few input sizes, and the future work section lists
+  how to test it better); second, it is a hypothesis about this
+  implementation, not about the problem: it holds because every
+  thread counts into its own private bins and the work is one pass
+  per chunk, so another implementation, one that shares counters or
+  splits the work by bins, would behave differently.
+- The abstract and section 9 already carried the softer wording from
+  interaction 19, so the whole paper now speaks with the same
+  confidence level. The build is clean: 13 pages, 0 overfull boxes,
+  0 unresolved references; the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 23 - the log scales, explicit
+
+> "Make it explicita that they are logarithmic."
+
+Decisions:
+
+- Every figure caption now ends with "Both axes are logarithmic."
+  (the six charts: distribution, both granularity charts, both
+  crossover charts and the scaling chart).
+- The methodology adds the general rule once: "All the charts of this
+  paper are log-log: both axes are logarithmic."
+- Verified: 13 pages, 0 overfull boxes, 0 unresolved references, 7
+  logarithmic mentions in the PDF text. the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 24 - the Abstract word, centered
+
+> "Center the abstract word"
+
+Decisions:
+
+- The abstract environment in twocolumn articles typesets its title
+  as a left-aligned section heading, which is why the word was not
+  centered. Inside the 0.75\textwidth minipage the environment is now
+  hand-rolled: a centered bold Abstract line, then the justified text
+  at \small (the classic one-column abstract look).
+- Verified: 13 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 25 - the free sentence, reworded
+
+> "What does the sentence So workers beyond the bin count are free?"
+> (then:) "Reword it"
+
+Decisions:
+
+- The compressed "So workers beyond the bin count are free" is now
+  explicit: "So adding workers beyond the bin count still helps, and
+  it costs nothing." Same meaning (the work is divided by data chunks,
+  the bins are private, so extra workers always have useful work and
+  no contention), no word to unpack.
+- Verified: 13 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 26 - C++ in annex C
+
+> "Rephrase: The complete source of both programs is in annex C. The
+> complete source of both C++ programs are in the annex C [++ ;)]. As
+> a joke that C++ is on C section."
+
+Decisions:
+
+- The implementation section now reads: "The complete source of both
+  C++ programs is in annex C [++ ;)]." The joke is the user's, the
+  grammar is the only thing fixed.
+- Verified: 13 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 27 - the Intel compiler, named and justified
+
+> "At the section The simplest compile and run emphathize that for the
+> Epyc server has been used the Intel compiler. Name the version and
+> why." (plus: "Do not name cluster, just name it server")
+
+Decisions:
+
+- The section now says, right after the compile listing: on the server
+  the build uses the Intel compiler, icpx from Intel oneAPI 2024.0,
+  through ./cumhis-build --intel, for two reasons: the assignment is
+  about Intel oneTBB, so the Intel compiler is its natural pair; and
+  the glibc rule forces a native build on the server (a toolchain over
+  glibc 2.39 cannot serve its older libc), with icpx as the compiler
+  the oneAPI install provides. The bundled runtime comes from the same
+  install: oneTBB 2022.0. The source does not change between
+  compilers: g++ on the laptop, icpx on the server, identical outputs.
+- The wording says server, never cluster.
+- Verified: 14 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 28 - TalaIA, the scavenger QoS and the two fixed bugs
+
+> "Name in Methodology that TalaIA idle nodes has been used and
+> despise runtimes as tests are fast. Also mention that thanks to
+> testing the compilation with the intel compiler a bug in the module
+> load of compiler toolchains has been caught and fixed benefiting all
+> talaia users." (plus refinements: the scavenger QoS, no Lua error
+> details, the gcc path leak, and "fixed by me, no need to say I am
+> the admin")
+
+Decisions:
+
+- The methodology states the experiment logistics: the sweeps run on
+  TalaIA (the university HPC cluster), taking one of the idle compute
+  nodes with an exclusive allocation under the scavenger quality of
+  service, where any other job that needs the node takes it back by
+  canceling the test job, so nothing interferes with anyone; each test
+  is milliseconds, so a full matrix costs minutes and always completed
+  before anyone needed the node back.
+- It also records the two real cluster bugs the practice caught and
+  fixed while testing the Intel toolchain: the broken module file of
+  tbb/2022.0 (it did not load) and a path leak of the gcc toolchain
+  into the environment when another compiler was loaded, mixing
+  toolchains. Both are fixed now, to the benefit of every TalaIA
+  user. No Lua details, no reported wording, no admin title: they are
+  fixed, that is all the paper needs to say.
+- Verified: 14 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 29 - the date
+
+> "Add the date into the paper: 2026-12-24 Xmas"
+
+Decisions:
+
+- The title block now carries the date exactly as requested:
+  2026-12-24 Xmas, under the author list.
+- Verified: 14 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 30 - Merry Xmas!
+
+> "Change Xmas to Merry Xmas!"
+
+Decisions:
+
+- The title block date now reads 2026-12-24 Merry Xmas! (the emoji
+  plan was dropped for this simpler wording, so no tree drawing was
+  needed after all).
+- Verified: 14 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 31 - the crossover between the machines
+
+> "I see the EPYC server is slower than the laptop on table 3 why do
+> you think is that? Any hypothesis?" (then:) "yes add it, maybe is
+> also worth mentioning it in other parts" (and:) "I liked that you
+> mentioned the GHz difference and also the complicated NUMA
+> architecture of the server, mention that saying that are hypothesis"
+
+Decisions:
+
+- Section 8 gains a paragraph right after Table 3: there is a second
+  crossover, the one between the two machines. With the same four
+  workers the server is slower up to about one million numbers
+  (2.31 ms against 1.30 ms), and our hypothesis says why: lower
+  clocks on the server, and its chiplet design (two sockets, eight
+  NUMA nodes, 1 MiB of L2 per core) adds memory latency that the
+  monolithic laptop die does not pay, which a few workers cannot
+  hide. At ten million numbers the table turns around: 39 workers,
+  3.70 ms, 2.6 times faster than the laptop. Two crossovers in the
+  practice, both observations and not laws.
+- Section 9 closes with the same machine-level crossover, phrased as
+  the hypothesis it is (lower clocks, chiplet hops, a few workers
+  that cannot use the eight NUMA nodes).
+- The conclusions gain a fifth item: the machines cross over too,
+  laptop below about a million numbers, server above, and it goes on
+  the study list.
+- Verified: 14 pages, 0 overfull boxes, 0 unresolved references;
+  the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
+
+## Interaction 33 - the tables move next to their text
+
+> "I find confusing having to go to page 8 Data Tables while reading
+> 9 Scaling with cores. Does it make sense to move some of the tables
+> closer to there?" (plus:) "Ok, also remove the joke of the C++"
+
+Decisions:
+
+- **Annex B (Data tables) is gone**: every table now lives in the
+  section that discusses it. The two laptop distribution matrices
+  moved into section 6 (the distribution evidence); the two crossover
+  tables into section 8, next to the rule table; the wide EPYC 10M
+  matrix as a spanning table* at the top of the page after section 9
+  starts (the LaTeX two-column rule: it lands one page later, which
+  is the normal float drift of any paper), and the 100M table right
+  below it.
+- The annexes are now A (Commands) and B (Source code), and the
+  source-code sentence in the implementation section drops the C++
+  joke: with the renumbering there is no annex C for it to work.
+- Methodology states the global property once: every table comes from
+  the CSVs through make-tables.py, no number copied by hand.
+- One hiccup caught by the build: the 100M table had been deleted
+  with the annex before being re-added in section 9 (two undefined
+  references pointed at it); fixed by adding it there.
+- Verified: 14 pages, 0 overfull boxes, 0 unresolved references, no
+  duplicate labels; the-sweet-spot.pdf refreshed.
+- Nothing committed, as always.
